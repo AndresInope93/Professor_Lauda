@@ -1,0 +1,23 @@
+# Only the code is in git. Everything below lives on the sim PC and is never changed by an update.
+logs/
+replays/
+voices/
+references/
+cars/
+maps/
+settings.json
+keys.json
+overlay.json
+stop.flag
+coach.lock
+coach_rev*.py
+Garage61 Files/
+Version Archive/
+__pycache__/
+*.pyc
+build/
+dist/
+*.exe
+*.spec
+*.ibt
+*.csv
