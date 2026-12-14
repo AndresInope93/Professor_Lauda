@@ -29,8 +29,8 @@ Not in git (they stay on the sim PC and an update never touches them): `referenc
 
 ## Updates and going back
 
-- Claude pushes a new version here and tags it (`v5.0`, `v5.1`, ...). The next Start in the launcher pulls it.
-- History in the launcher lists the versions.
-- To go back to a version: `git checkout v5.0` in the folder. To return to the newest: `git checkout main`, then Start.
+- Claude pushes each new version here as a commit whose message starts with its number ("Rev 5.1: ..."). The next Start in the launcher pulls it.
+- History in the launcher lists the versions with their short ids (for example `a568b70  14 Dec 06:52  Rev 5.0: ...`).
+- To go back to a version: `git checkout a568b70` (its id) in the folder; the launcher does not update while you are on an older version. To return to the newest: `git checkout main`, then Start.
 - If the pull refuses ("local changes"), a code file was edited on the PC: `git status` shows which; `git checkout -- <file>` undoes the edit.
 - The old single-file coaches (`coach_rev4.6.py` and earlier) still work: rename `run_coach.py` and the launcher starts the newest `coach_rev*.py`.
