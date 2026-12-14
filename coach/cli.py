@@ -74,6 +74,33 @@ def single_instance(here):
         return True                      # no lock available: run anyway
 
 
+def _wait_for_enter():
+    """Keep a console window open on an error; inside the launcher there is no console to keep (rev 5.1)."""
+    try:
+        if sys.stdin is not None and sys.stdin.isatty():
+            input("Press Enter to close this window.")
+    except Exception:
+        pass
+
+
+def _write_pid(here):
+    """coach.pid tells a reopened launcher that this coach is still running (rev 5.1)."""
+    import atexit
+    path = here / "coach.pid"
+    try:
+        path.write_text(str(os.getpid()), encoding="utf-8")
+    except OSError:
+        return
+
+    def remove():
+        try:
+            if path.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                path.unlink()
+        except OSError:
+            pass
+    atexit.register(remove)
+
+
 def run_logged():
     here = HERE
     replay = _replay.setup(sys.argv, here)
@@ -82,11 +109,10 @@ def run_logged():
         _app.HERE = here
     elif not any(a in sys.argv for a in ("--say", "--move-overlay")) and not single_instance(here):
         print("Another coach is already running (Stop it in the launcher first).")
-        try:
-            input("Press Enter to close this window.")
-        except Exception:
-            pass
+        _wait_for_enter()
         raise SystemExit(2)
+    if replay is None and not any(a in sys.argv for a in ("--say", "--move-overlay")):
+        _write_pid(here)
     stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
     log = None
     try:
@@ -110,8 +136,5 @@ def run_logged():
         traceback.print_exc()
         if log is not None:
             print(f"\nThis is saved in {log.name}. Send it to Claude.")
-        try:
-            input("Press Enter to close this window.")
-        except Exception:
-            pass
+        _wait_for_enter()
         raise SystemExit(1)

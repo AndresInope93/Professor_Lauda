@@ -54,6 +54,14 @@ Feedback levels
   5 lap focus, plus corner cues for losses and gains of 0.1 s or more
 Volume, level and the reference choice are remembered in settings.json.
 
+Rev 5.1 (the new launcher)
+  - The coach runs inside the launcher window: no console window. Its output
+    goes to logs\\coach_output.txt, which the launcher shows live.
+  - The launcher's Mute button reaches the coach through command.flag (read
+    once a second, like stop.flag).
+  - coach.pid lets a reopened launcher find a coach that is still running.
+  - On an error the coach no longer waits for Enter when there is no console.
+
 Rev 5.0 (the coach as a package; same coaching as 4.6 plus the items below)
   - Files: run_coach.py starts it; the code is in the coach folder, one file
     per part (voice, overlay, keys, corners, fuel, tyres, reference, detectors,

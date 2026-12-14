@@ -490,10 +490,18 @@ def main():
                     pass
                 print("Stop requested by the launcher")
                 raise KeyboardInterrupt
+            launcher_actions = []
             if t0 >= next_stop_check:
                 next_stop_check = t0 + 1.0
+                command_file = here / "command.flag"      # rev 5.1: buttons in the launcher (Mute)
+                if command_file.exists():
+                    try:
+                        launcher_actions = command_file.read_text(encoding="utf-8").split()
+                        command_file.unlink()
+                    except OSError:
+                        launcher_actions = []
 
-            for action in keys.poll():
+            for action in [*keys.poll(), *launcher_actions]:
                 if action in ONE_PRESS_ACTIONS:
                     if t0 - last_press.get(action, 0.0) < 0.4:
                         continue

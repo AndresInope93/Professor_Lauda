@@ -8,7 +8,7 @@ iRacing live feedback and analysis coaching agent: a voice and overlay coach tha
 |---|---|
 | `run_coach.py` | Starts the coach. `python run_coach.py --replay file.ibt` replays saved telemetry instead. |
 | `coach/` | The coach, one file per part. Version history is in `coach/__init__.py`; the version number is `REVISION` in `coach/base.py`. |
-| `iRacingCoach.pyw` | The launcher window: Start / Stop, Move overlay, Replay session, History, voice. Every Start pulls the newest version from this repository first. |
+| `iRacingCoach.pyw` | The launcher (rev 5.1): runs the coach inside its window (no console), with a coloured live log and filters, live cards for car, track, lap, lap times and incidents, Mute, Replay session, Move overlay, a Summary tab and a Settings tab. Every Start pulls the newest version from this repository first. The modern look needs `pip install customtkinter` (or Settings > Install the new look); without it the same launcher uses plain widgets. |
 | `tests/regress.py` | Replays the same .ibt files with two versions and shows what changed. |
 
 Not in git (they stay on the sim PC and an update never touches them): `references/`, `cars/`, `settings.json`, `keys.json`, `voices/`, `logs/`, `replays/`, the old `coach_rev*.py` copies, and `build_reference.py`, `tyre_model.py` and `keytest.py` until they are added.
@@ -25,7 +25,8 @@ Not in git (they stay on the sim PC and an update never touches them): `referenc
    git checkout -f -B main --track origin/main
    ```
    The first `fetch` opens a GitHub sign-in in the browser (the repository is private); Windows then remembers it. `checkout -f` writes the code files over any copies already in the folder. Files git does not track (references, cars, settings, voices, logs) are left as they are.
-3. Open the launcher as usual. The title shows `run_coach.py (rev 5.0)`.
+3. Once: `pip install customtkinter` for the modern look.
+4. Open the launcher as usual. The header shows the version, for example `rev 5.1 · up to date`.
 
 ## Updates and going back
 

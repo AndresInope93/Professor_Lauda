@@ -36,7 +36,7 @@ try:
 except Exception:                          # file missing: the coach runs without it
     tyre_model = None
 
-REVISION = "5.0"
+REVISION = "5.1"
 
 LAPTIME_WAIT_S = 3.0     # how long to wait for iRacing to post the lap time
 

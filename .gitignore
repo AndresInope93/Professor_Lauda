@@ -21,3 +21,5 @@ dist/
 *.spec
 *.ibt
 *.csv
+coach.pid
+command.flag
