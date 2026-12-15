@@ -284,8 +284,10 @@ def main():
         if to_say.dropped or to_say.held:
             run.notes.append(f"Speech: {to_say.dropped} lines dropped (too late or repeated), "
                              f"held in braking {to_say.held} ticks")
-        if getattr(run, "traffic_calls", 0):
-            run.notes.append(f"Car-ahead calls: {run.traffic_calls}")
+        if getattr(run, "traffic_calls", 0) or getattr(run, "traffic_silent", 0):
+            run.notes.append(f"Car-ahead calls: {getattr(run, 'traffic_calls', 0)}"
+                             + (f", {run.traffic_silent} more not said (coach not on level 2)"
+                                if getattr(run, "traffic_silent", 0) else ""))
         if getattr(run, "slides", 0):
             run.notes.append(f"Slides (rear stepping out 0.2 s+): {run.slides}, with the brake on in "
                              f"{getattr(run, 'slide_brakes', 0)}")
@@ -1298,13 +1300,20 @@ def main():
                                 and t0 - traffic_said_at >= TRAFFIC_MIN_GAP_S and lap not in traffic_said_lap.values() \
                                 and traffic_said_lap.get(corner) != lap - 1:
                             traffic_said_at, traffic_said_lap[corner] = t0, lap
-                            run.traffic_calls = getattr(run, "traffic_calls", 0) + 1
+                            spoken = settings["level"] in TRAFFIC_LEVELS     # rev 5.2: level 2 only
+                            if spoken:
+                                run.traffic_calls = getattr(run, "traffic_calls", 0) + 1
+                            else:
+                                run.traffic_silent = getattr(run, "traffic_silent", 0) + 1
                             run.notes.append(f"Car ahead, lap {lap}: {gap:.0f} m before {corner} "
-                                             f"({gap / speed:.2f} s), closing {closing_ms:+.1f} m/s")
-                            run.add_cue(lap, TRAFFIC_TEXT)
+                                             f"({gap / speed:.2f} s), closing {closing_ms:+.1f} m/s"
+                                             + ("" if spoken else f" (not said: level {settings['level']})"))
                             EVENTS.emit("car_ahead", lap=lap, corner=corner, gap_m=gap, gap_s=gap / speed,
-                                        closing=closing_ms, to_brake_s=to_brake)
-                            speak(TRAFFIC_TEXT, control=True)
+                                        closing=closing_ms, to_brake_s=to_brake, spoken=spoken,
+                                        level=settings["level"])
+                            if spoken:
+                                run.add_cue(lap, TRAFFIC_TEXT)
+                                speak(TRAFFIC_TEXT, control=True)
                 else:
                     traffic.update(None, None, None, t0)
                 # braking in a slide (sprint 2)

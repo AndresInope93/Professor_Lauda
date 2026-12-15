@@ -54,6 +54,12 @@ Feedback levels
   5 lap focus, plus corner cues for losses and gains of 0.1 s or more
 Volume, level and the reference choice are remembered in settings.json.
 
+Rev 5.2 (car ahead on level 2 only)
+  - "Car ahead. Brake early" is spoken only on coaching level 2 (now named
+    "lap focus and car ahead"). On other levels the coach still watches and
+    writes each call to the summary and event log, marked as not said.
+    TRAFFIC_LEVELS in base.py sets the levels.
+
 Rev 5.1 (the new launcher)
   - The coach runs inside the launcher window: no console window. Its output
     goes to logs\\coach_output.txt, which the launcher shows live.
