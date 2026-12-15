@@ -11,7 +11,9 @@ iRacing live feedback and analysis coaching agent: a voice and overlay coach tha
 | `iRacingCoach.pyw` | The launcher (rev 5.1): runs the coach inside its window (no console), with a coloured live log and filters, live cards for car, track, lap, lap times and incidents, Mute, Replay session, Move overlay, a Summary tab and a Settings tab. Every Start pulls the newest version from this repository first. The modern look needs `pip install customtkinter` (or Settings > Install the new look); without it the same launcher uses plain widgets. |
 | `tests/regress.py` | Replays the same .ibt files with two versions and shows what changed. |
 
-Not in git (they stay on the sim PC and an update never touches them): `references/`, `cars/`, `settings.json`, `keys.json`, `voices/`, `logs/`, `replays/`, the old `coach_rev*.py` copies, and `build_reference.py`, `tyre_model.py` and `keytest.py` until they are added.
+| `build_reference.py`, `tyre_model.py`, `keytest.py` | Reference builder (Garage 61 import, key K), tyre wear model, keypad test. |
+
+Not in git (they stay on the sim PC and an update never touches them): `references/`, `cars/`, `settings.json`, `keys.json`, `voices/`, `logs/`, `replays/` and the old `coach_rev*.py` copies.
 
 ## Setting up the sim PC (once)
 
