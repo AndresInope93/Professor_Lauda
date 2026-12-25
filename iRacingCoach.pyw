@@ -64,7 +64,7 @@ MONO = "Consolas" if os.name == "nt" else "DejaVu Sans Mono"
 KINDS = {"info": DIM, "lap": FG, "voice": BLUE, "warn": AMBER, "incident": RED, "error": RED}
 FILTERS = {"All": set(KINDS), "Voice": {"voice", "warn"}, "Laps": {"lap"},
            "Incidents": {"incident", "warn", "error"}}
-WARN_WORDS = ("Car ahead", "No brake in a slide", "Wait for the wheel", "locks", "off the track",
+WARN_WORDS = ("Car ahead", ". Apex ", "No brake in a slide", "Wait for the wheel", "locks", "off the track",
               "running wide", "Brake a touch earlier")
 
 
@@ -519,7 +519,8 @@ class Launcher:
             t = ev.get("time")
             if t and t > 0:
                 i["last"] = t
-                i["best"] = t if not i["best"] else min(i["best"], t)
+                if ev.get("clean", True):              # rev 5.3: laps with wheels off don't count as best
+                    i["best"] = t if not i["best"] else min(i["best"], t)
             if isinstance(ev.get("incidents"), (int, float)):
                 i["incidents"] = int(ev["incidents"])
         elif kind == "incident":

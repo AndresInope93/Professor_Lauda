@@ -43,6 +43,7 @@ def write_car_file(folder, car_key, profile):
         return False
     data = {k: v for k, v in profile.items()}
     data.setdefault("name", car_key)
+    data.setdefault("apex_calls", True)
     data.setdefault("traffic_warnings", True)
     data.setdefault("slide_calls", True)
     try:

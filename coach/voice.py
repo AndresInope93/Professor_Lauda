@@ -131,6 +131,9 @@ class PiperSpeech:
         self._mem = {}                       # text -> {"chunks": [int16 arrays], "rate", "done"}
         self._playing = None                 # (text, next chunk) while a cue is being played
         self._todo = deque()
+        self._later = deque()                # likely lines, made only while the car is in the garage
+        self._idle = False
+        self.ahead = 0                       # clips made that way
         self._wake = threading.Event()
         self._lock = threading.Lock()
         self._until = 0.0
@@ -159,12 +162,19 @@ class PiperSpeech:
         import numpy
         while True:
             self._wake.wait()
+            later = None
             with self._lock:
-                if not self._todo:
+                if self._todo:
+                    text = self._todo.popleft()
+                elif self._idle and self._later:
+                    text = later = self._later.popleft()
+                else:
                     self._wake.clear()
                     continue
-                text = self._todo.popleft()
             if text in self._mem:
+                continue
+            if later is not None:                    # to the disk cache only: read when it is needed
+                self._make_ahead(later)
                 continue
             path = self.cache_dir / f"{self._key(text)}.npz"
             try:
@@ -196,6 +206,36 @@ class PiperSpeech:
             except Exception as exc:
                 print(f"  [voice] could not make '{text}': {exc}")
                 self._mem[text] = None
+
+    def _make_ahead(self, text):
+        import numpy
+        path = self.cache_dir / f"{self._key(text)}.npz"
+        if path.exists():
+            return
+        try:
+            made = list(self._make(text))
+            numpy.savez(path, rate=made[0][1], **{f"part{i:02d}": a for i, (a, _) in enumerate(made)})
+            self.ahead += 1
+        except Exception:
+            pass
+
+    @property
+    def idle(self):
+        return self._idle
+
+    @idle.setter
+    def idle(self, value):
+        """True while the car is not on track: the likely lines may be made now."""
+        if value and not self._idle and self._later:
+            self._wake.set()
+        self._idle = bool(value)
+
+    def prepare_later(self, texts):
+        """Lines that will probably be needed: made while the car is in the garage (rev 5.3)."""
+        with self._lock:
+            self._later = deque(t for t in texts if t not in self._mem)
+        if self._idle:
+            self._wake.set()
 
     def prepare(self, texts):
         """Make these clips in the background now, so they play at once later."""
@@ -292,10 +332,11 @@ class PiperSpeech:
             time.sleep(0.05)
 
     def report(self):
+        ahead = f"; {self.ahead} more made ahead in the garage" if self.ahead else ""
         if not self.made:
-            return f"Voice: {self.name}, every clip from the cache"
+            return f"Voice: {self.name}, every clip from the cache" + ahead
         line = (f"Voice: {self.name}, {self.made} new clips made: first sentence after "
-                f"{self.first_s / self.made:.2f} s, whole clip {self.make_s / self.made:.2f} s on average")
+                f"{self.first_s / self.made:.2f} s, whole clip {self.make_s / self.made:.2f} s on average" + ahead)
         if self.dropped:
             line += f"; {self.dropped} cues dropped as too late"
         if self.first_s / self.made > self.SLOW_S:

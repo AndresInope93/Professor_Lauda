@@ -1,5 +1,5 @@
 """
-iRacing Coach - revision 5.0
+iRacing Coach - revision 5.3
 ============================
 
 What it does
@@ -53,6 +53,24 @@ Feedback levels
   4 lap focus, plus corner cues for losses of 0.1 s or more
   5 lap focus, plus corner cues for losses and gains of 0.1 s or more
 Volume, level and the reference choice are remembered in settings.json.
+
+Rev 5.3 (clean laps, and the apex speed before the corner)
+  - A lap with wheels off for 0.3 s or more, or any incident, is no longer a
+    clean lap: it can't be the session best, your reference or the "best" in
+    the summary. Before, only 1 s off or an incident point did that.
+  - Apex limits: for every pass the coach keeps the apex speed and whether you
+    ran wide on the exit (cars\\<car>_<track>_apex.json, last 60 a corner). When
+    your off passes are clearly faster at the apex than your clean ones, it says
+    the speed to aim for on the straight before: "Lesmo 2. Apex 138". On the
+    first flying lap of a run, then only after a pass that was too fast or off.
+    "Lesmo 2 good. 137" at the line the first time it works; after 3 calls that
+    didn't work it is quiet for 3 laps. Level 2 and up, not on laps 1-3 of a
+    race. "apex_calls": false in settings.json or cars\\<car>.json turns it off.
+    It replaces "Wait for the wheel" at those corners.
+  - The first time at a track it learns from up to 6 telemetry files on the PC.
+  - Runs at below-normal priority, so iRacing goes first ("low_priority").
+  - The voice makes the likely lines while the car is in the garage.
+  - No longer asks 60 times a second for channels the car doesn't send.
 
 Rev 5.2 (car ahead on level 2 only)
   - "Car ahead. Brake early" is spoken only on coaching level 2 (now named

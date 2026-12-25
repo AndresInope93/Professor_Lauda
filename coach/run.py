@@ -38,6 +38,7 @@ class Run:
         self.reference = None
         self.ref_modes = []            # reference in use, in order: "file" or "session"
         self.laps = []                 # (session, lap number, seconds)
+        self.not_clean = {}            # (session, lap number) -> "wheels off", "contact", ... (rev 5.3)
         self.session = ""              # label of the session running now: "Practice", "Race", ...
         self.sessions = []             # labels in the order they ran
         self.corners = {}              # name -> [delta, ...]
@@ -137,20 +138,29 @@ class Run:
             lines.append("Reference lap: none found, lap times only")
         lines += [f"Agent running: {wall / 60:.1f} min", ""]
         if self.laps:
-            best = min(t for _, _, t in self.laps)
-            lines.append(f"Laps timed: {len(self.laps)}   best: {display_lap_time(best)}")
+            why = lambda label, number: self.not_clean.get((label, number))
+            clean = [t for l, n, t in self.laps if not why(l, n)]
+            best = min(clean) if clean else None
+            fastest = min(self.laps, key=lambda row: row[2])
+            lines.append(f"Laps timed: {len(self.laps)}   clean: {len(clean)}   best clean: "
+                         + (display_lap_time(best) if clean else "none"))
+            if best is None or fastest[2] < best:
+                lines.append(f"Fastest of any: {display_lap_time(fastest[2])} on lap {fastest[1]}, not clean "
+                             f"({why(fastest[0], fastest[1])})")
             shown = None
             for label, number, seconds in self.laps:
                 if label != shown and (label or shown):
                     shown = label
                     in_session = [t for l, _, t in self.laps if l == label]
-                    lines.append(f" {label or 'Session'}: {len(in_session)} lap{'' if len(in_session) == 1 else 's'}, best "
-                                 f"{display_lap_time(min(in_session))}")
+                    good = [t for l, n, t in self.laps if l == label and not why(l, n)]
+                    lines.append(f" {label or 'Session'}: {len(in_session)} lap{'' if len(in_session) == 1 else 's'}, best clean "
+                                 + (display_lap_time(min(good)) if good else "none"))
                 gap = ""
                 if self.reference:
                     gap = f"  ({seconds - self.reference['lap_time']:+.3f} vs lap on file)"
                 lines.append(f"  lap {number:>3}: {display_lap_time(seconds)}{gap}"
-                             f"{'  <- best' if seconds == best else ''}")
+                             f"{'  <- best' if seconds == best else ''}"
+                             + (f"  ({why(label, number)})" if why(label, number) else ""))
         else:
             lines.append("Laps timed: 0")
         lines.append("")

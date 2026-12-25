@@ -1,21 +1,41 @@
 """app: from coach_rev4.6.py (rev 5.0 split)."""
 from .base import *  # noqa: F401,F403
 from .events import EVENTS
-from .speech import SpeechArbiter
+from .speech import SpeechArbiter, likely_lines
 from .blackbox import Blackbox
 from .config import apply_level, car_profile, check_settings, load_json, save_json, write_car_file
 from .corners import CornerTimer, LapRecorder
 from .detectors import BrakeMonitor, SlideWatch, TrafficWatch
 from .fuel import FuelMonitor
 from .keys import Keys
+from .apex import ApexCoach, ApexWatch, passes_from_ibt
 from .locks import crossed, lock_report, lock_warnings, warn_points
 from .overlay import Overlay
 from .reference import LiveReference, adopt_g61, load_reference
 from .run import Run
-from .telemetry import describe_session, leader_now, read, session_kind, tank_litres
+from .telemetry import describe_session, leader_now, read, session_kind, tank_litres, set_absent
 from .textfmt import display_lap_time, spoken_delta, spoken_lap_time, spoken_reference_time
 from .tyres import StintLog, TyreMonitor
 from .voice import make_voice
+
+
+def seed_apexes(car_key, track_key, reference, out):
+    """Background: corner passes from the newest telemetry files of this car and track (rev 5.3)."""
+    import irsdk
+    folder = Path.home() / "Documents" / "iRacing" / "telemetry"
+    try:
+        files = [p for p in folder.glob(f"{car_key}_{track_key} *.ibt") if time.time() - p.stat().st_mtime > 300]
+        files = sorted(files, key=lambda p: p.stat().st_mtime)[-APEX_SEED_FILES:]
+    except OSError:
+        return
+    found = []
+    for path in files:
+        try:
+            found += passes_from_ibt(path, reference, irsdk)
+        except Exception as exc:
+            print(f"Apex limits: {path.name} skipped ({exc})")
+    if found:
+        out.append(found)
 
 
 def main():
@@ -262,6 +282,9 @@ def main():
     lock_warn = {}           # corner -> wheel that locked there last time (from the .ibt)
     lock_warn_said = {}      # corner -> reminders this run
     lock_warn_lap = {}       # corner -> lap of the last reminder
+    apexes = apex_watch = apex_ref = None        # rev 5.3: apex limits learned from your own passes
+    apex_said, apex_good, apex_praised, apex_inc = {}, [], set(), None
+    apex_seeds = []          # passes read from older telemetry files, ready to be merged
     next_stop_check = 0.0
     ir = irsdk.IRSDK()
     EVENTS.clock = lambda: read(ir, "SessionTime") if connected else None
@@ -271,6 +294,7 @@ def main():
     timer = None
     last_lap = None
     prev_lap_time = None
+    voice_ready_for = None   # the reference and limits the garage clips were asked for
     pending = None           # (lap just finished, time we crossed, lap time before crossing)
     was_on_track = False
     to_say = SpeechArbiter(lambda text: speak(text), voice.speaking,
@@ -288,6 +312,16 @@ def main():
             run.notes.append(f"Car-ahead calls: {getattr(run, 'traffic_calls', 0)}"
                              + (f", {run.traffic_silent} more not said (coach not on level 2)"
                                 if getattr(run, "traffic_silent", 0) else ""))
+        if apexes is not None:
+            lines = apexes.report()
+            for line in lines:
+                run.notes.append("Apex limit, " + line)
+            if not lines and apexes.passes:
+                run.notes.append("Apex limits: none (no corner where your off passes are clearly faster at the apex)")
+            try:
+                apexes.save(run.track)
+            except Exception as exc:
+                run.notes.append(f"Apex passes not saved: {exc}")
         if getattr(run, "slides", 0):
             run.notes.append(f"Slides (rear stepping out 0.2 s+): {run.slides}, with the brake on in "
                              f"{getattr(run, 'slide_brakes', 0)}")
@@ -654,6 +688,8 @@ def main():
                         warn_armed, warn_said = {}, {}
                         lock_warn_said, lock_warn_lap = {}, {}
                         brake_points.clear()
+                        apexes = apex_watch = apex_ref = None
+                        apex_said, apex_good, apex_praised = {}, [], set()
                         traffic_said_lap = {}
                         session_bests, odometer, stall_wear = 0, None, None
                         var_last, var_calls = -99, {}
@@ -670,6 +706,7 @@ def main():
                     print(f"Connected. Track: {run.track}   Car: {run.car}")
                     try:
                         names = sorted(ir.var_headers_names or [])
+                        set_absent(names)            # rev 5.3: don't keep asking for channels it doesn't send
                         (here / "logs" / "live_channels.txt").write_text("\n".join(names) + "\n", encoding="utf-8")
                     except Exception:
                         pass
@@ -832,6 +869,12 @@ def main():
                     and (read(ir, "SessionState", 0) or 0) in (2, 3):
                 grid_said = True
                 to_say.append((time.perf_counter() + 2.0, "Lap one. Practice brakes. Leave room"))
+            if hasattr(voice, "prepare_later"):       # rev 5.3: likely lines are made in the garage
+                voice.idle = not on_track
+                key = (id(run.reference), tuple(sorted(apexes.limits)) if apexes is not None else ())
+                if run.reference is not None and key != voice_ready_for:
+                    voice_ready_for = key
+                    voice.prepare_later(likely_lines(run.reference, apexes))
             if on_track:
                 if not was_on_track:
                     ready = "Agent ready" if timer else "Agent ready, no reference lap"
@@ -849,12 +892,13 @@ def main():
                     finished_lap, crossed_at, time_before = pending
                     if lap_time > 0 and lap_time != time_before:
                         run.laps.append((run.session, finished_lap, lap_time))
-                        stint.lap(lap_time)
+                        stint.lap(lap_time, (run.session, finished_lap) not in run.not_clean)
                         if stint_laps >= 2:
                             fuel.lap_times = (fuel.lap_times + [lap_time])[-6:]
                         print(f"Lap {finished_lap}: {display_lap_time(lap_time)}")
                         EVENTS.emit("lap", lap=finished_lap, time=lap_time, session=run.session,
-                                    incidents=read(ir, "PlayerCarMyIncidentCount"))
+                                    incidents=read(ir, "PlayerCarMyIncidentCount"),
+                                    clean=(run.session, finished_lap) not in run.not_clean)
                         if settings["lap_time"] and stint_laps >= 1:
                             to_say.add(spoken_lap_time(lap_time), "lap")
                         pending = None
@@ -962,12 +1006,14 @@ def main():
                 # off the racing surface, or a new incident point: that piece of track is not timed
                 incidents = read(ir, "PlayerCarMyIncidentCount")
                 trouble = None
+                wheels_off = False
                 if read(ir, "PlayerTrackSurface", 3) == 0:
                     off_since = off_since or time.perf_counter()
                     if short_off is None:
                         short_off = (time.perf_counter(), read(ir, "LapDistPct", 0.0), lap)
                     if time.perf_counter() - off_since >= OFF_TRACK_S:
                         trouble = "off track"
+                    wheels_off = time.perf_counter() - off_since >= SHORT_OFF_S and not on_pit_road
                 else:
                     off_since = None
                     # back on the track: an off of 0.3 s or more is a track-limits off, incident or not
@@ -1001,6 +1047,52 @@ def main():
                 stint.incidents = incidents
                 if stint.incidents0 is None:
                     stint.incidents0 = incidents
+                # rev 5.3: a lap with wheels off for 0.3 s or an incident is not a clean lap. It can't be
+                # the session best or the reference (the corner times are still logged as before)
+                if (wheels_off or trouble) and lap is not None:
+                    if trouble and trouble != "off track":
+                        run.not_clean[(run.session, lap)] = trouble
+                    else:
+                        run.not_clean.setdefault((run.session, lap), "wheels off")
+                    if live_ref is not None:
+                        live_ref.spoil()
+                    if recorder is not None:
+                        recorder.spoil()
+                # apex limits: every pass on a dry track, except the out lap
+                if car_key_seen is not None and run.reference is not None and not track_wet:
+                    if apexes is None:
+                        apex_path = here / "cars" / f"{car_key_seen}_{track_key}_apex.json"
+                        fresh = not apex_path.exists()
+                        apexes = ApexCoach(apex_path)
+                        if apexes.limits:
+                            print("Apex limits: " + ", ".join(f"{k} {v[1]:.0f}" for k, v in apexes.limits.items()))
+                        if fresh and not REPLAY:             # first time here: learn from the files on the PC
+                            threading.Thread(target=seed_apexes, daemon=True,
+                                             args=(car_key_seen, track_key, run.reference, apex_seeds)).start()
+                    if apex_seeds:
+                        count = apexes.seed(apex_seeds.pop())
+                        line = (f"Apex limits learned from {count} passes in your telemetry files: "
+                                + (", ".join(f"{k} {v[1]:.0f}" for k, v in apexes.limits.items()) or "none yet"))
+                        print(line)
+                        run.notes.append(line)
+                    if apex_ref is not run.reference:
+                        apex_ref, apex_watch = run.reference, ApexWatch(run.reference)
+                    if on_pit_road or out_lap or damp_active or race_over:
+                        apex_watch.reset()
+                    else:
+                        passed = apex_watch.update(read(ir, "SessionTime", 0.0), read(ir, "LapDistPct", 0.0),
+                                                   speed * 3.6, read(ir, "PlayerTrackSurface", 3) == 0, lap,
+                                                   0 if incidents is None or apex_inc is None
+                                                   else incidents - apex_inc)
+                        if passed is not None:
+                            where, on_lap, apex, off, seconds = passed
+                            outcome = apexes.add(where, apex, off, seconds)
+                            EVENTS.emit("apex", lap=on_lap, corner=where, kph=apex, off=off, seconds=seconds,
+                                        after_call=outcome)
+                            if outcome == "good" and where not in apex_praised:
+                                apex_praised.add(where)
+                                apex_good.append(f"{where} good. {apex:.0f}")
+                    apex_inc = incidents
                 if live_ref is not None:
                     if on_pit_road:
                         live_ref.interrupt()
@@ -1245,6 +1337,12 @@ def main():
                                 to_say.append((0.0, text))
                             break                            # one at a time
 
+                if crossed_line and apex_good and LEVELS[settings["level"]][3] and not race_over:
+                    text = apex_good.pop(0)                  # it worked: said once per corner, at the line
+                    apex_good.clear()
+                    run.add_cue(lap, text)
+                    to_say.add(text, "coach")
+
                 # problem corners: off the track on 2 of the last 5 laps -> warn on the straight before
                 if crossed_line and lap is not None:
                     done = lap - 1
@@ -1257,7 +1355,8 @@ def main():
                     if run.reference is not None and not warn_at:
                         warn_at.update(warn_points(run.reference))
                 pct_now = read(ir, "LapDistPct", 0.0)
-                if lock_warn and run.reference is not None and not warn_at:
+                apex_on = apexes is not None and bool(apexes.limits) and cue_on("apex_calls")
+                if (lock_warn or apex_on) and run.reference is not None and not warn_at:
                     warn_at.update(warn_points(run.reference))
                 if lock_warn and not on_pit_road and not out_lap and not race_over and lap is not None \
                         and 1 <= stint_laps <= LOCK_WARN_STINT_LAPS and LEVELS[settings["level"]][3] \
@@ -1272,9 +1371,27 @@ def main():
                                     else f"{where}. Lighter first hit, {wheel} locks")
                             run.add_cue(lap, text)
                             to_say.append((0.0, text))
+                # rev 5.3: the apex speed to aim for, on the straight before (first flying lap of a run,
+                # then only after a pass that was too fast or off)
+                if apex_on and not on_pit_road and not out_lap and not race_over and not track_wet \
+                        and not damp_active and lap is not None and LEVELS[settings["level"]][3] \
+                        and not (run.session.startswith("Race") and lap <= max(quiet_through, RACE_QUIET_LAPS)):
+                    due = [w for w in apexes.limits if warn_at.get(w) is not None and apex_said.get(w) != lap
+                           and crossed(prev_pct, pct_now, warn_at[w]) and apexes.wants_call(w, stint_laps == 1)]
+                    if due:
+                        where = max(due, key=apexes.off_share)      # one corner per straight
+                        apex_said[where] = lap
+                        text = apexes.text(where)
+                        apexes.called(where, lap)
+                        run.add_cue(lap, text)
+                        EVENTS.emit("apex_call", lap=lap, corner=where, target=apexes.limits[where][1],
+                                    limit=apexes.limits[where][0])
+                        to_say.add(text, "warning")
                 if warn_armed and not on_pit_road and not out_lap and not race_over and lap is not None \
                         and LEVELS[settings["level"]][3]:
                     for where, part in warn_armed.items():
+                        if part == "exit" and apex_on and where in apexes.limits:
+                            continue                        # the apex speed is the better advice there
                         point = warn_at.get(where)
                         if point is not None and warn_said.get(where) != lap and crossed(prev_pct, pct_now, point):
                             warn_said[where] = lap

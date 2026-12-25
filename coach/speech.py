@@ -27,6 +27,24 @@ PRIORITY = {"safety": 0, "incident": 1, "warning": 2, "info": 3, "coach": 4, "la
 HOLD_IN_BRAKING = {"info", "coach", "lap"}
 
 
+def likely_lines(reference, apexes=None):
+    """The lines this track will probably need, for the voice to make in the garage (rev 5.3):
+    the apex calls and warnings first, then the lap focus with its usual causes."""
+    corners = [s["name"] for s in (reference or {}).get("segments", []) if s.get("kind") == "corner"]
+    out = [apexes.text(w) for w in apexes.limits] if apexes is not None else []
+    out += ["No focus. Every corner within a tenth", "Session best. Next lap at 95 percent",
+            "Personal best. Next lap at 95 percent", "Reference: session best. No lap yet."]
+    for w in corners:
+        out += [f"{w} exit. Wait for the wheel", f"{w}. Brake a touch earlier",
+                f"{w}, running wide on the throttle. Less entry speed"]
+    causes = ("Coasting", "Slow apex", "Lift on the exit", "Running wide on throttle", "Braked late", "Braked early")
+    for tenth in range(1, 6):                            # small losses are the common ones
+        for w in corners:
+            out.append(f"Focus {w}, plus 0.{tenth}")
+            out += [f"Focus {w}. {cause}, plus 0.{tenth}" for cause in causes]
+    return out
+
+
 def kind_of(text):
     """The kind of a line queued without one (the rev 4 call sites)."""
     if text in (TRAFFIC_TEXT, SLIDE_TEXT):

@@ -26,7 +26,7 @@ Not in git (they stay on the sim PC and an update never touches them): `referenc
    git fetch origin
    git checkout -f -B main --track origin/main
    ```
-   The first `fetch` opens a GitHub sign-in in the browser (the repository is private); Windows then remembers it. `checkout -f` writes the code files over any copies already in the folder. Files git does not track (references, cars, settings, voices, logs) are left as they are.
+   The first `fetch` opens a GitHub sign-in in the browser; Windows then remembers it. `checkout -f` writes the code files over any copies already in the folder. Files git does not track (references, cars, settings, voices, logs) are left as they are.
 3. Once: `pip install customtkinter` for the modern look.
 4. Open the launcher as usual. The header shows the version, for example `rev 5.1 · up to date`.
 

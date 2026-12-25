@@ -10,10 +10,13 @@ class StintLog:
 
     def start(self, incidents):
         self.laps, self.corners, self.offs = [], {}, {}
+        self.clean = []
         self.incidents0 = self.incidents = incidents
 
-    def lap(self, seconds):
+    def lap(self, seconds, clean=True):
         self.laps.append(seconds)
+        if clean:
+            self.clean.append(seconds)
 
     def corner(self, name, delta, short):
         self.corners.setdefault(name, []).append((delta, short))
@@ -37,7 +40,7 @@ class StintLog:
         return None if best is None else best[1:]
 
     def summary(self, reference_time=None):
-        best = min(self.laps) if self.laps else None
+        best = min(self.clean or self.laps) if self.laps else None      # clean laps first (rev 5.3)
         inc = None if self.incidents0 is None or self.incidents is None else self.incidents - self.incidents0
         return dict(laps=len(self.laps), best=best, last=self.laps[-1] if self.laps else None,
                     best_vs=(best - reference_time) if (best is not None and reference_time) else None,

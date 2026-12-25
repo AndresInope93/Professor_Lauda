@@ -2,7 +2,22 @@
 from .base import *  # noqa: F401,F403
 
 
+OPTIONAL = {"LFspeed", "RFspeed", "LRspeed", "RRspeed", "dcBrakeBias", "dcABS", "dcTractionControl",
+            "BrakeABSactive", "dpFuelFill", "PitSvFuel", "TrackWetness", "WeatherDeclaredWet", "FrameRate",
+            "LFshockDefl", "RFshockDefl", "LRshockDefl", "RRshockDefl", "SteeringWheelAngleMax"}
+ABSENT = set()           # of those, the ones this car doesn't send: asking costs a search every time
+
+
+def set_absent(names):
+    """Called at connect with the channels iRacing sends for this car (rev 5.3)."""
+    ABSENT.clear()
+    if names:
+        ABSENT.update(OPTIONAL - set(names))
+
+
 def read(ir, name, default=None):
+    if name in ABSENT:
+        return default
     try:
         value = ir[name]
     except Exception:

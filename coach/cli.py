@@ -101,6 +101,26 @@ def _write_pid(here):
     atexit.register(remove)
 
 
+def lower_priority(here):
+    """Windows gives the sim the CPU first when both want it (rev 5.3; "low_priority": false turns it off)."""
+    if os.name != "nt":
+        return
+    try:
+        if json.loads((here / "settings.json").read_text(encoding="utf-8")).get("low_priority", True) is False:
+            return
+    except Exception:
+        pass
+    try:
+        import ctypes
+        kernel = ctypes.windll.kernel32
+        kernel.GetCurrentProcess.restype = ctypes.c_void_p
+        kernel.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+        if kernel.SetPriorityClass(kernel.GetCurrentProcess(), 0x4000):      # BELOW_NORMAL_PRIORITY_CLASS
+            print("Priority: below normal (iRacing goes first)")
+    except Exception as exc:
+        print(f"Priority unchanged: {exc}")
+
+
 def run_logged():
     here = HERE
     replay = _replay.setup(sys.argv, here)
@@ -125,6 +145,8 @@ def run_logged():
         threading.Thread(target=_watchdog, args=(log,), daemon=True).start()
     except Exception as exc:
         print(f"Console log not available: {exc}")
+    if replay is None:
+        lower_priority(here)
     try:
         main()
     except SystemExit:
