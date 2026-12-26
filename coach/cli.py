@@ -147,6 +147,8 @@ def run_logged():
         print(f"Console log not available: {exc}")
     if replay is None:
         lower_priority(here)
+        if not any(a in sys.argv for a in ("--say", "--move-overlay")) and tyre_model is not None:
+            tyre_model.upgrade(here / "cars")            # once, after an update of the wear model
     try:
         main()
     except SystemExit:

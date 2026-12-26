@@ -64,7 +64,8 @@ MONO = "Consolas" if os.name == "nt" else "DejaVu Sans Mono"
 KINDS = {"info": DIM, "lap": FG, "voice": BLUE, "warn": AMBER, "incident": RED, "error": RED}
 FILTERS = {"All": set(KINDS), "Voice": {"voice", "warn"}, "Laps": {"lap"},
            "Incidents": {"incident", "warn", "error"}}
-WARN_WORDS = ("Car ahead", ". Apex ", "No brake in a slide", "Wait for the wheel", "locks", "off the track",
+WARN_WORDS = ("Car ahead", ". Apex ", "Pit this lap", "Pit window", "One stop", "laps short", "Easier on the exits",
+              "Slower in, less steering", "Tyres going off", "No brake in a slide", "Wait for the wheel", "locks", "off the track",
               "running wide", "Brake a touch earlier")
 
 
@@ -303,13 +304,13 @@ class UI:
                            padx=10, pady=4, font=self.font(12)).pack(side="left", padx=1)
         return holder
 
-    def option(self, parent, values, command):
+    def option(self, parent, values, command, width=240):
         if self.modern:
             box = ctk.CTkOptionMenu(parent, values=values, command=command, fg_color=CARD, button_color=LINE,
-                                    button_hover_color=DIM, text_color=FG, width=240, font=self.font(12))
+                                    button_hover_color=DIM, text_color=FG, width=width, font=self.font(12))
             return box, box.get, box.set, lambda vals: box.configure(values=vals)
         var = tk.StringVar(value=values[0] if values else "")
-        box = ttk.Combobox(parent, textvariable=var, values=values, state="readonly", width=28)
+        box = ttk.Combobox(parent, textvariable=var, values=values, state="readonly", width=max(5, width // 9))
         box.bind("<<ComboboxSelected>>", lambda e: command(var.get()))
         return box, var.get, var.set, lambda vals: box.configure(values=vals)
 
@@ -436,6 +437,27 @@ class Launcher:
         self.speed_label.pack(side="left", padx=(8, 0))
         ui.button(row, "Test", self.test_voice, width=80).pack(side="left", padx=(16, 0))
         ui.button(row, "Setup voice", self.setup_voice, width=110).pack(side="left", padx=(8, 0))
+
+        race = ui.frame(page, card=True)
+        race.pack(fill="x", padx=4, pady=8)
+        ui.label(race, "Race and overlay", size=13, bold=True).pack(anchor="w", padx=14, pady=(10, 4))
+        row = ui.frame(race, bg=CARD)
+        row.pack(fill="x", padx=14, pady=(0, 12))
+        settings = load_settings()
+        ui.label(row, "Fuel margin, laps", size=11, color=DIM, bg=None).pack(side="left", padx=(0, 6))
+        margins = ["0.0", "0.1", "0.2", "0.3", "0.5", "1.0"]
+        box, _, put, _ = ui.option(row, margins, lambda v: self.save_race("fuel_margin_laps", float(v)), width=80)
+        box.pack(side="left")
+        margin = float(settings.get("fuel_margin_laps", 0.2))
+        if margin == 1.0 and not settings.get("margin_rev6"):
+            margin = 0.2                                  # the coach moves the old default at the next Start
+        put(f"{margin:.1f}")
+        shown = {"On": True, "Off": False}
+        for label, key in (("Race panel", "race_panel"), ("Lap card", "lap_card")):
+            ui.label(row, label, size=11, color=DIM, bg=None).pack(side="left", padx=(18, 6))
+            box, _, put, _ = ui.option(row, ["On", "Off"], lambda v, k=key: self.save_race(k, shown[v]), width=80)
+            box.pack(side="left")
+            put("On" if settings.get(key, True) else "Off")
 
         tools = ui.frame(page, card=True)
         tools.pack(fill="x", padx=4, pady=8)
@@ -793,6 +815,11 @@ class Launcher:
         box.insert("end", text)
         box.configure(state="disabled")
         box.see("1.0")
+
+    def save_race(self, key, value):
+        """Race settings: kept in settings.json, used from the next Start."""
+        save_settings({key: value, "margin_rev6": True})
+        self.log(f"Setting saved: {key.replace('_', ' ')} = {value}. Used from the next Start", "info")
 
     def open_summary(self):
         path = self.summary_path

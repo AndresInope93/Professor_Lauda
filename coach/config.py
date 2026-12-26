@@ -77,3 +77,14 @@ def save_json(path, data):
 def apply_level(timer, level):
     if timer is not None:
         _, timer.min_delta, timer.losses_only, _ = LEVELS[level]
+
+
+def save_driver_settings(path, settings):
+    """Save after a key press. What the launcher owns is taken from the file, so a setting changed there
+    while the coach runs is not written over (rev 6.0)."""
+    try:
+        now = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        now = {}
+    keep = {k: now[k] for k in ("fuel_margin_laps", "race_panel", "lap_card", "voice") if k in now}
+    save_json(path, {**settings, **keep})

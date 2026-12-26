@@ -39,6 +39,7 @@ class Overlay:
         self._idle = ("COACH  WAITING", self.DIM, "")
         self._card = None           # (kind, data, until or None) a drawn panel: tyres, pit summary
         self._card_drawn = None
+        self._strip = None          # race panel shown instead of the status text (rev 6.0)
         self.canvas = None
 
         win = tk.Toplevel(self.root)
@@ -126,25 +127,34 @@ class Overlay:
         self._stack = (self._stack + [(text, quiet)])[-self.KEEP:]
         if control and self._card is not None and self._card[0] != "pit":
             self._card = None                  # another key: that answer replaces the tyre panel
+        elif self._card is not None and self._card[0] == "lap" and not quiet \
+                and time.perf_counter() - self._card_at > LAP_CARD_MIN_S:
+            self._card = None                  # a cue on the way to a corner replaces the lap card
 
     def card(self, kind, data, hold_s=None):
         """Show a drawn panel instead of the text; hold_s None keeps it until clear_card."""
         self._card = (kind, data, None if hold_s is None else time.perf_counter() + hold_s)
         self._card_drawn = None
+        self._card_at = time.perf_counter()
+
+    def strip(self, data):
+        """The race panel (lap, tyres, fuel) in place of the status text; None puts the text back."""
+        if data != (self._strip[1] if self._strip else None):
+            self._strip = None if data is None else ("race", data, None)
 
     def clear_card(self, kind=None):
         if self._card is not None and (kind is None or self._card[0] == kind):
             self._card = None
 
-    def _card_on(self):
+    def _card_on(self, card):
         import tkinter as tk
         import tkinter.font as tkfont
         if self.canvas is None:
             self.canvas = tk.Canvas(self.win, bg=self.BG, highlightthickness=0, bd=0)
             self.unit = tkfont.Font(root=self.root, family="Segoe UI", size=10).metrics("linespace")
-        if self._card_drawn is self._card:
+        if self._card_drawn is card:
             return
-        kind, data, _ = self._card
+        kind, data, _ = card
         for label in (self.head, self.body, self.older):
             label.pack_forget()
         self.canvas.pack(fill="both", expand=True)
@@ -152,7 +162,7 @@ class Overlay:
         x, y, w, h = self._box
         self.canvas.config(width=W, height=H)
         self.win.geometry(f"{W}x{H}+{x + w - W}+{y + h - H}")
-        self._card_drawn = self._card
+        self._card_drawn = card
         self._grown = ("card", W, H)
 
     def _card_off(self):
@@ -205,7 +215,11 @@ class Overlay:
                     self._card = None
                 key_answer = self._message is not None and getattr(self, "_message_control", False)
                 if self._card is not None and not key_answer:
-                    self._card_on()
+                    self._card_on(self._card)
+                    self.root.update()
+                    return
+                if self._strip is not None and not self._message:
+                    self._card_on(self._strip)
                     self.root.update()
                     return
                 self._card_off()
@@ -246,6 +260,10 @@ def draw_card(canvas, u, kind, data, o):
     canvas.delete("all")
     if kind == "tyres":
         return _draw_tyres(canvas, u, data, o)
+    if kind == "race":
+        return _draw_race(canvas, u, data, o)
+    if kind == "lap":
+        return _draw_lap(canvas, u, data, o)
     return _draw_pit(canvas, u, data, o)
 
 
@@ -330,8 +348,12 @@ def _draw_pit(c, u, d, o):
     inc = d.get("incidents")
     if inc is not None:
         rows.append(("INC", f"{inc}x", o.GREEN if inc == 0 else (o.AMBER if inc <= 2 else o.RED)))
+    if d.get("progress"):
+        rows.append(("VS", d["progress"][0], _colour(o, d["progress"][1])))
     if d.get("fuel"):
         rows.append(("FUEL", d["fuel"], o.AMBER))
+    if d.get("race_fuel"):
+        rows.append(("RACE", d["race_fuel"], o.FG))
     left = d.get("left")
     W = int(21 * u)
     H = int((2.0 + 1.25 * len(rows) + (1.6 if left else 0.3)) * u)
@@ -353,4 +375,62 @@ def _draw_pit(c, u, d, o):
                                outline=wear_colour(v))
             c.create_text(x + 2.0 * u, y + 0.1 * u, text=f"{corner} {v:.0f}", fill=o.FG, font=font(10, True))
             x += 4.3 * u
+    return W, H
+
+
+def _colour(o, name):
+    return {"good": o.GREEN, "warn": o.AMBER, "bad": o.RED, "plain": o.FG}.get(name, o.DIM)
+
+
+def _draw_race(c, u, d, o):
+    """The small race panel: lap and laps to go, tyre advice, fuel or stop plan."""
+    font = lambda size, bold=False: ("Segoe UI", size, "bold" if bold else "normal")
+    W, H = int(11.6 * u), int(4.9 * u)
+    c.create_rectangle(0, 0, W - 1, H - 1, outline=o.EDGE)
+    c.create_text(0.5 * u, 0.9 * u, text=d["lap"], anchor="w", fill=o.FG, font=font(12, True))
+    c.create_text(W - 0.5 * u, 0.9 * u, text=d["left"], anchor="e", fill=o.FG, font=font(11, True))
+    for y, key, (text, colour) in ((2.45 * u, "TYRES", d["tyres"]), (3.95 * u, "FUEL", d["fuel"])):
+        if not text:
+            continue
+        c.create_rectangle(0.4 * u, y - 0.55 * u, 0.6 * u, y + 0.55 * u, fill=_colour(o, colour), outline="")
+        if key == "TYRES":
+            c.create_text(0.9 * u, y, text=key, anchor="w", fill=o.DIM, font=font(9, True))
+            c.create_text(3.7 * u, y, text=text, anchor="w", fill=_colour(o, colour), font=font(11, True))
+        else:
+            c.create_text(0.9 * u, y, text=text, anchor="w", fill=_colour(o, colour), font=font(11, True))
+    return W, H
+
+
+def _draw_lap(c, u, d, o):
+    """The lap that just ended: time, and each corner against the reference as a bar."""
+    font = lambda size, bold=False: ("Segoe UI", size, "bold" if bold else "normal")
+    rows = d["corners"]
+    W, H = int(17 * u), int((3.4 + 1.15 * len(rows) + (1.4 if d.get("fix") else 0.0)) * u)
+    c.create_rectangle(0, 0, W - 1, H - 1, outline=o.EDGE)
+    c.create_text(0.5 * u, 0.9 * u, text=display_lap_time(d["time"]) if d.get("time") else f"LAP {d['lap']}",
+                  anchor="w", fill=o.FG, font=font(14, True))
+    if d.get("gap") is not None:
+        gap = d["gap"]
+        c.create_text(W - 0.5 * u, 0.9 * u, text=f"{gap:+.2f} s", anchor="e", font=font(13, True),
+                      fill=o.GREEN if gap <= 0 else (o.AMBER if gap < 0.5 else o.RED))
+    c.create_text(0.5 * u, 2.1 * u, text=d.get("against", ""), anchor="w", fill=o.DIM, font=font(8))
+    c.create_text(W - 0.5 * u, 2.1 * u, text="not a clean lap" if d.get("dirty") else "", anchor="e",
+                  fill=o.AMBER, font=font(8))
+    middle, half = 9.6 * u, 3.6 * u
+    y = 3.3 * u
+    c.create_line(middle, y - 0.5 * u, middle, y + 1.15 * u * len(rows) - 0.6 * u, fill=o.EDGE)
+    for name, delta in rows:
+        worst = name == d.get("worst")
+        c.create_text(0.5 * u, y, text=name[:15], anchor="w", fill=o.FG if worst else o.DIM, font=font(9, worst))
+        if delta is None:
+            c.create_text(middle + 0.3 * u, y, text="off", anchor="w", fill=o.RED, font=font(9, True))
+        else:
+            size = min(1.0, abs(delta) / LAP_CARD_FULL_S) * half
+            colour = o.DIM if abs(delta) < 0.03 else (o.GREEN if delta < 0 else (o.AMBER if delta < 0.2 else o.RED))
+            c.create_rectangle(middle if delta >= 0 else middle - size, y - 0.35 * u,
+                               middle + size if delta >= 0 else middle, y + 0.35 * u, fill=colour, outline="")
+            c.create_text(W - 0.5 * u, y, text=f"{delta:+.2f}", anchor="e", fill=colour, font=font(9, True))
+        y += 1.15 * u
+    if d.get("fix"):
+        c.create_text(0.5 * u, y + 0.25 * u, text=d["fix"][:44], anchor="w", fill=o.AMBER, font=font(10, True))
     return W, H

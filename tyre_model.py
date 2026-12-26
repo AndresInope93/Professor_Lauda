@@ -9,9 +9,14 @@ How it works
   running median), the force each tyre has to make from the accelerations (braking split by the
   brake bias, drive on the rears, drag added back), and the tyre "works" by
       force^2 / load x speed x dt          (friction energy, brush-model shape)
-  Wear on a set follows the energy with diminishing returns: used % = k x energy ^ p, so a new
-  set wears fastest in its first kilometres. k is per tyre (LF, RF, LR, RR) times a factor per
-  track (surface) and a factor for wet tyres.
+  Wear on a set follows the energy: used % = k x energy ^ p. k is per tyre (LF, RF, LR, RR) times a
+  factor per track, a factor per tyre at that track (Monza wears the left side twice as fast) and
+  a factor for wet tyres. p is fitted too: close to 1, so wear is nearly even from lap to lap.
+  (Until rev 5.3 p never left its first guess of 0.67, and the race wear per lap came out far too low.)
+
+New sets
+  iRacing keeps showing the wear of the old set until the next stop. The tyre distance counter
+  (LFodometer) goes back to zero on a new set, so that is what starts a set at 100%.
 
 Feedback
   The model is fitted on the wear % that iRacing writes into the .ibt files when you stop in the
@@ -36,7 +41,7 @@ G = 9.81
 LOAD_EXP = 0.0           # extra weight for load above static
 LAT_K = 0.6              # share of a side's load moved per g of lateral acceleration
 LON_K = 0.16             # share of an axle's load moved per g of braking or acceleration
-ENERGY_VERSION = 2       # bump when the energy formula changes: cached stints are read again
+ENERGY_VERSION = 3       # bump when the energy formula changes: cached stints are read again
 # per car (front weight share, drag in g per (m/s)^2); cars/<car>.json "tyre" overrides.
 # Only the BMW's are measured; the others are estimates until their model is fitted.
 TYRE_CONSTANTS = {"bmwm4gt3": (0.47, 9.6e-4),
@@ -56,7 +61,7 @@ def car_constants(folder, car_key):
 TELEMETRY_DIR = Path.home() / "Documents" / "iRacing" / "telemetry"
 WEAR_CHANNELS = [f"{c}wear{s}" for c in CORNERS for s in "LMR"]
 INPUTS = ["Speed", "LatAccel", "LongAccel", "Brake", "dcBrakeBias", "OnPitRoad",
-          "WeatherDeclaredWet", "PlayerTireCompound"] + [f"{c}shockDefl" for c in CORNERS]
+          "WeatherDeclaredWet", "PlayerTireCompound", "LFodometer"] + [f"{c}shockDefl" for c in CORNERS]
 
 
 # ------------------------------------------------------------------ energy, live and offline
@@ -115,18 +120,24 @@ class WearEnergy:
 
 # ------------------------------------------------------------------ the model
 
-DEFAULT = {"p": 0.67, "k": {"LF": 0.0047, "RF": 0.0045, "LR": 0.0038, "RR": 0.0037},
-           "track": {}, "track_default": 1.0, "wet": 0.7, "stints": 0, "mae": None}
+P_PRIOR, P_WEIGHT = 0.9, 9.0      # p is pulled towards 0.9 when there are few stints
+P_RANGE = (0.7, 1.1)
+DEFAULT = {"p": 0.9, "k": {"LF": 0.00115, "RF": 0.00125, "LR": 0.00043, "RR": 0.00041},
+           "track": {}, "tyre": {}, "track_default": 1.0, "wet": 0.7, "stints": 0, "mae": None}
+NEXT_FILE_S = 180.0       # the next file must start this soon after for its wear to be of the same set
+NEW_SET_M = 150.0         # tyre distance under this at the start: a set that has not been driven yet
 
 
 def load_model(folder, car_key):
     try:
         model = json.loads((folder / f"{car_key}_tyre_model.json").read_text(encoding="utf-8"))
+        if model.get("energy") != ENERGY_VERSION:         # numbers from before rev 6.0: far too low per lap
+            return json.loads(json.dumps(DEFAULT))
         for key, value in DEFAULT.items():
             model.setdefault(key, value)
         return model
     except Exception:
-        return dict(DEFAULT)
+        return json.loads(json.dumps(DEFAULT))
 
 
 def factor(model, track, wet):
@@ -135,6 +146,11 @@ def factor(model, track, wet):
     if f is None:
         f = model.get("track_default", 1.0)
     return f * (model.get("wet", 1.0) if wet else 1.0), known
+
+
+def tyre_factor(model, track, c):
+    """How much faster than usual this tyre wears at this track (1.0 = as the car's average)."""
+    return model.get("tyre", {}).get(track, {}).get(c, 1.0)
 
 
 def used_after(k, p, used0, energy):
@@ -159,7 +175,30 @@ class WearLive:
         self.scale, self.calibrated = factor(self.model, self.track, wet)
 
     def k(self, c):
-        return self.model["k"][c] * self.scale
+        return self.model["k"][c] * self.scale * tyre_factor(self.model, self.track, c)
+
+    def new_set(self):
+        self.anchor({c: 100.0 for c in CORNERS})
+
+    def learn(self, read_left):
+        """A wear read on the set in use: move this track's factors towards it, more when the set
+        was used more. Returns {tyre: read / model} or None when there is too little wear to judge.
+        Kept in the model (the caller saves it); the refit from the .ibt files replaces it later."""
+        pred = self.left()
+        used_pred = {c: 100.0 - pred[c] - self.used0[c] for c in CORNERS}
+        used_read = {c: 100.0 - read_left[c] - self.used0[c] for c in CORNERS}
+        if min(used_pred.values()) < 0.2 or min(used_read.values()) < 0.2 or max(used_read.values()) < 0.8:
+            return None
+        ratios = {c: min(4.0, max(0.25, used_read[c] / used_pred[c])) for c in CORNERS}
+        n = 0.0 if not self.calibrated else 1.5          # a known track moves less from one read
+        weight = max(used_read.values()) / (max(used_read.values()) + n)
+        table = self.model.setdefault("tyre", {}).setdefault(self.track, {c: 1.0 for c in CORNERS})
+        for c in CORNERS:
+            table[c] = round(table.get(c, 1.0) * ratios[c] ** weight, 4)
+        if not self.calibrated:
+            self.model["track"][self.track] = self.model.get("track_default", 1.0)
+            self.calibrated = True
+        return ratios
 
     def anchor(self, left):
         """Known wear (percent left per tyre), e.g. read in the stall: start counting from it."""
@@ -238,10 +277,17 @@ def stints_in_file(path, irsdk, consts=None):
         return []
     car, track = _file_info(path)
     left = lambda k: [round(sum(ch[f"{c}wear{s}"][k] for s in "LMR") / 3 * 100, 3) for c in CORNERS]
+    odo = ch["LFodometer"]
+    fresh = [100.0] * 4
     energy = WearEnergy(consts)
-    stints, start, E, km, wet_ticks, ticks, t0 = [], left(0), {c: 0.0 for c in CORNERS}, 0.0, 0, 0, 0
-    last_change = -999
+    # the wear shown at the start belongs to the last set when the tyre distance is still zero
+    start = fresh if odo and odo[0] < NEW_SET_M else left(0)
+    shown0 = left(0)
+    stints, E, km, wet_ticks, ticks, t0 = [], {c: 0.0 for c in CORNERS}, 0.0, 0, 0, 0
+    last_change = last_new = -999
     for k in range(1, n):
+        if odo and odo[k] < odo[k - 1] - 50:                # a new set was fitted
+            last_new = k
         changed = any(ch[w][k] != ch[w][k - 1] for w in WEAR_CHANNELS)
         if changed:
             last_change = k
@@ -251,8 +297,11 @@ def stints_in_file(path, irsdk, consts=None):
             if all(u > 0.01 for u in used):
                 stints.append(dict(file=path.name, car=car, track=track, start=start, end=now, E=E,
                                    km=round(km, 3), wet=wet_ticks > ticks / 2, ticks=k - t0))
-            start, E, km, wet_ticks, ticks, t0 = now, {c: 0.0 for c in CORNERS}, 0.0, 0, 0, k
+            start = fresh if last_change - 60 <= last_new <= k else now
+            E, km, wet_ticks, ticks, t0 = {c: 0.0 for c in CORNERS}, 0.0, 0, 0, k
             continue
+        if last_new == k - 61 and last_change < last_new - 1:   # new set, no read of the old one
+            start, E, km, wet_ticks, ticks, t0 = fresh, {c: 0.0 for c in CORNERS}, 0.0, 0, 0, k
         v = ch["Speed"][k]
         defl = {c: ch[f"{c}shockDefl"][k] for c in CORNERS} if ch["LFshockDefl"] else None
         energy.update(v, ch["LatAccel"][k], ch["LongAccel"][k], ch["Brake"][k],
@@ -266,14 +315,14 @@ def stints_in_file(path, irsdk, consts=None):
             wet = (ch["PlayerTireCompound"] and ch["PlayerTireCompound"][k]) or \
                   (ch["WeatherDeclaredWet"] and ch["WeatherDeclaredWet"][k])
             wet_ticks += 1 if wet else 0
-    # driving after the last read, closed by a read at the start of the next file
+    # driving after the last read is closed by the wear shown at the start of the next file
     if km > 0.3:
         stints.append(dict(file=path.name, car=car, track=track, start=start, end=None, E=E,
                            km=round(km, 3), wet=wet_ticks > ticks / 2, ticks=n - t0,
-                           first_read=left(0) if ch["OnPitRoad"][0] else None))
+                           first_read=shown0, shown=left(n - 1), length=n))
     else:
         stints.append(dict(file=path.name, car=car, track=track, open=False,
-                           first_read=left(0) if ch["OnPitRoad"][0] else None))
+                           first_read=shown0, shown=left(n - 1), length=n))
     return stints
 
 
@@ -321,9 +370,19 @@ def scan(folder, car_key, rescan=False, telemetry=TELEMETRY_DIR, log=print):
     return cache
 
 
+def _gap_s(name, length, following):
+    """Seconds between the end of one .ibt file and the start of the next, from their names."""
+    try:
+        when = lambda n: datetime.strptime(" ".join(n[:-4].rsplit(" ", 2)[1:]), "%Y-%m-%d %H-%M-%S")
+        return (when(following) - when(name)).total_seconds() - (length or 0) / 60.0
+    except Exception:
+        return 1e9
+
+
 def data_points(cache):
-    """Stints with a measured wear read at both ends. A stint left open at the end of one file
-    is closed by a read at the start of the next file on the same car and track."""
+    """Stints with a measured wear read at both ends. A stint left open at the end of one file is
+    closed by the wear shown at the start of the next file on the same car and track, when it
+    changed since (iRacing updates it when you leave the car)."""
     names = sorted(n for n in cache if not n.startswith("_"))
     points = []
     for i, name in enumerate(names):
@@ -335,17 +394,33 @@ def data_points(cache):
             elif i + 1 < len(names):
                 nxt = cache[names[i + 1]]
                 read = nxt[0].get("first_read") if nxt else None
-                if nxt and nxt[0].get("track") == s["track"] and read and \
+                if not read:
+                    continue
+                shown = cache[name][-1].get("shown")
+                stale = shown is not None and max(abs(a - b) for a, b in zip(read, shown)) < 0.002
+                # only the very next session: a file missing in between would pair the wrong sets
+                near = _gap_s(name, cache[name][-1].get("length"), names[i + 1]) < NEXT_FILE_S
+                if nxt[0].get("track") == s["track"] and not stale and near and \
                         all(s["start"][j] - read[j] > 0.01 for j in range(4)):
                     points.append(dict(s, end=read))
     # a stint shorter than 300 m, or with no energy, says nothing
-    return [p for p in points if p["km"] >= 0.3 and all(p["E"][c] > 0 for c in CORNERS)]
+    points = [p for p in points if p["km"] >= 0.3 and all(p["E"][c] > 0 for c in CORNERS)]
+    # a read that belongs to another set shows as wear far from the other stints at that track
+    rate = lambda p: sum(p["start"][j] - p["end"][j] for j in range(4)) / p["km"]
+    out = []
+    for p in points:
+        same = [rate(q) for q in points if q["track"] == p["track"] and q["wet"] == p["wet"]]
+        middle = statistics.median(same)
+        if len(same) < 3 or middle / 2.5 <= rate(p) <= middle * 2.5:
+            out.append(p)
+    return out
 
 
 # ------------------------------------------------------------------ fitting (pure Python)
 
 def _predict(params, s, c):
-    k = params["k"][c] * params["track"].get(s["track"], 1.0) * (params["wet"] if s["wet"] else 1.0)
+    k = params["k"][c] * params["track"].get(s["track"], 1.0) * tyre_factor(params, s["track"], c) \
+        * (params["wet"] if s["wet"] else 1.0)
     p = params["p"]
     used0 = max(0.0, 100.0 - s["start"][CORNERS.index(c)])
     return used_after(k, p, used0, s["E"][c]) - used0
@@ -376,46 +451,67 @@ def _golden(f, lo, hi, steps=40):
     return (a + b) / 2
 
 
-def fit(points, start=None):
-    """Least squares by coordinate descent: k per tyre, p, a factor per track (the track with the
-    most stints is 1.0) and one factor for wet tyres."""
-    params = json.loads(json.dumps(start or DEFAULT))
-    dry_tracks = {}
-    for s in points:
-        if not s["wet"]:
-            dry_tracks[s["track"]] = dry_tracks.get(s["track"], 0) + 1
-    if not dry_tracks:
-        return params
-    base = max(dry_tracks, key=dry_tracks.get)
-    params["track"] = {t: params["track"].get(t, 1.0) for t in dry_tracks}
-    params["track"][base] = 1.0
-    for t in {s["track"] for s in points} - set(dry_tracks):
-        params["track"][t] = 1.0                       # wet-only track: no surface factor yet
-    dry = [s for s in points if not s["wet"]]
-    wet = [s for s in points if s["wet"]]
-
-    def set_and(path, value, data):
-        obj, key = path
-        obj[key] = value
-        return _error(params, data)
-
-    for _ in range(25):
+def _fit_at(p, dry):
+    """k per tyre and a factor per track for one value of p. With x = used ^ (1/p) the model is
+    linear (x_end - x_start = K x energy), so this is exact and quick."""
+    q = 1.0 / p
+    rows = []
+    for s in dry:
+        for j, c in enumerate(CORNERS):
+            u0, u1 = max(0.0, 100.0 - s["start"][j]), max(1e-6, 100.0 - s["end"][j])
+            slope = p * u1 ** (1.0 - q)                      # back to percent, for the weights
+            rows.append((s["track"], c, s["E"][c] * slope, (u1 ** q - u0 ** q) * slope))
+    tracks = {}
+    for s in dry:
+        tracks[s["track"]] = tracks.get(s["track"], 0) + 1
+    base = max(tracks, key=tracks.get)
+    T, K = {t: 1.0 for t in tracks}, {}
+    for _ in range(30):
         for c in CORNERS:
-            lk = _golden(lambda x: set_and((params["k"], c), math.exp(x), dry), -12, 0)
-            params["k"][c] = math.exp(lk)
-        params["p"] = _golden(lambda x: set_and((params, "p"), x, dry), 0.3, 1.2)
-        for t in dry_tracks:
-            if t == base:
-                continue
-            lt = _golden(lambda x: set_and((params["track"], t), math.exp(x),
-                                           [s for s in dry if s["track"] == t]), -2, 2)
-            params["track"][t] = math.exp(lt)
+            num = sum(T[t] * x * y for t, cc, x, y in rows if cc == c)
+            den = sum((T[t] * x) ** 2 for t, cc, x, y in rows if cc == c)
+            K[c] = max(num / den, 1e-12)
+        for t in tracks:
+            num = sum(K[c] * x * y for tt, c, x, y in rows if tt == t)
+            den = sum((K[c] * x) ** 2 for tt, c, x, y in rows if tt == t)
+            T[t] = max(num / den, 1e-6)
+        scale = T[base]
+        T = {t: v / scale for t, v in T.items()}
+    # each tyre at each track: the ratio seen there, held back towards 1 when there are few stints
+    G = {}
+    for t, count in tracks.items():
+        G[t] = {}
+        for c in CORNERS:
+            num = sum(T[t] * K[c] * x * y for tt, cc, x, y in rows if tt == t and cc == c)
+            den = sum((T[t] * K[c] * x) ** 2 for tt, cc, x, y in rows if tt == t and cc == c)
+            ratio = min(4.0, max(0.25, num / den)) if den > 0 else 1.0
+            G[t][c] = ratio ** (p * count / (count + 1.0))
+    return base, {c: K[c] ** p for c in CORNERS}, {t: v ** p for t, v in T.items()}, G
+
+
+def fit(points, start=None):
+    """k per tyre, p, a factor per track (the track with the most stints is 1.0), a factor per tyre
+    at each track, and one factor for wet tyres."""
+    params = json.loads(json.dumps(start or DEFAULT))
+    dry, wet = [s for s in points if not s["wet"]], [s for s in points if s["wet"]]
+    if not dry:
+        return params
+
+    def use(p):
+        base, k, track, tyre = _fit_at(p, dry)
+        params.update(p=p, k=k, track=track, tyre=tyre, base_track=base)
+        return _error(params, dry) + P_WEIGHT * (p - P_PRIOR) ** 2
+
+    use(_golden(use, *P_RANGE, steps=18))
+    for t in {s["track"] for s in wet} - set(params["track"]):
+        params["track"][t] = 1.0                       # wet-only track: no surface factor yet
     if wet:
-        lw = _golden(lambda x: set_and((params, "wet"), math.exp(x), wet), -2, 1)
-        params["wet"] = math.exp(lw)
-    known = [params["track"][t] for t in dry_tracks]
+        def wet_error(x):
+            params["wet"] = math.exp(x)
+            return _error(params, wet)
+        params["wet"] = math.exp(_golden(wet_error, -2, 1))
+    known = [params["track"][t] for t in {s["track"] for s in dry}]
     params["track_default"] = math.exp(sum(math.log(f) for f in known) / len(known))
-    params["base_track"] = base
     return params
 
 
@@ -428,7 +524,7 @@ def leave_one_out(points, params):
         rest = dry[:i] + dry[i + 1:]
         if not any(r["track"] == s["track"] for r in rest):
             continue
-        p = fit(rest, start=params)
+        p = fit(rest)
         errs += [abs(_predict(p, s, c) - (s["start"][j] - s["end"][j])) for j, c in enumerate(CORNERS)]
     return statistics.mean(errs) if errs else None
 
@@ -440,19 +536,38 @@ def update(folder, car_key, rescan=False, telemetry=TELEMETRY_DIR, log=print, ch
     if len(points) < 3:
         log(f"Tyre model: {len(points)} stints with wear reads, not enough to fit (need 3)")
         return old
-    if len(points) == old.get("stints") and not rescan:
+    if len(points) == old.get("stints") and not rescan and old.get("energy") == ENERGY_VERSION:
         log(f"Tyre model: no new wear reads ({len(points)} stints)")
         return old
-    params = fit(points, start=old if old.get("stints") else None)
-    params["stints"] = len(points)
+    params = fit(points)
+    params["stints"], params["energy"] = len(points), ENERGY_VERSION
     params["mae"] = leave_one_out(points, params) if check else old.get("mae")
     params["updated"] = datetime.now().strftime("%Y-%m-%d %H:%M")
-    params["live_reads"] = old.get("live_reads", [])
     (folder / f"{car_key}_tyre_model.json").write_text(json.dumps(params, indent=1), encoding="utf-8")
     log(f"Tyre model refit on {len(points)} stints: p {params['p']:.2f}, "
         f"tracks {', '.join(f'{t} x{f:.2f}' for t, f in params['track'].items())}, wet x{params['wet']:.2f}"
         + (f", accuracy about +/-{params['mae']:.2f} % per tyre per stint" if params["mae"] else ""))
     return params
+
+
+def upgrade(folder, log=print, telemetry=TELEMETRY_DIR):
+    """Once after an update that changes the energy or the stints (rev 6.0): read the telemetry
+    files again for every car with a wear model, before the coach connects."""
+    done = []
+    for path in sorted(Path(folder).glob("*_tyre_stints.json")):
+        car_key = path.name[:-len("_tyre_stints.json")]
+        try:
+            version = json.loads(path.read_text(encoding="utf-8")).get("_version")
+            if str(version).split("-")[0] == str(ENERGY_VERSION):
+                continue
+            if not any(Path(telemetry).glob(f"{car_key}_*.ibt")):
+                continue
+            log(f"Tyre model: one-time update for {car_key}, reading its telemetry files (1 to 3 minutes)...")
+            update(Path(folder), car_key, telemetry=telemetry, log=log)
+            done.append(car_key)
+        except Exception as exc:
+            log(f"Tyre model: update for {car_key} failed ({exc})")
+    return done
 
 
 def main():

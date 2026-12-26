@@ -39,6 +39,7 @@ class Run:
         self.ref_modes = []            # reference in use, in order: "file" or "session"
         self.laps = []                 # (session, lap number, seconds)
         self.not_clean = {}            # (session, lap number) -> "wheels off", "contact", ... (rev 5.3)
+        self.report = []               # (session, [lines]): the short report on top of the summary (rev 6.0)
         self.session = ""              # label of the session running now: "Practice", "Race", ...
         self.sessions = []             # labels in the order they ran
         self.corners = {}              # name -> [delta, ...]
@@ -137,6 +138,9 @@ class Run:
         else:
             lines.append("Reference lap: none found, lap times only")
         lines += [f"Agent running: {wall / 60:.1f} min", ""]
+        for label, found in self.report:
+            lines.append(f"REPORT, {label}")
+            lines += [f"  - {line}" for line in found] + [""]
         if self.laps:
             why = lambda label, number: self.not_clean.get((label, number))
             clean = [t for l, n, t in self.laps if not why(l, n)]

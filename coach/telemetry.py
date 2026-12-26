@@ -95,3 +95,58 @@ def leader_now(ir):
     except Exception:
         pass
     return None
+
+
+def race_length(ir):
+    """(seconds or None, laps or None, leader's lap time over yours) of this event's race, from the
+    session list, or None when there is no race in it."""
+    try:
+        for session in ir["SessionInfo"]["Sessions"]:
+            if "race" not in str(session.get("SessionType", "")).lower():
+                continue
+            laps = str(session.get("SessionLaps"))
+            laps = int(laps) if laps.isdigit() else None
+            found = str(session.get("SessionTime", "")).split()
+            seconds = float(found[0]) if found and found[0].replace(".", "", 1).isdigit() else None
+            faster = 1.0
+            try:
+                info = ir["DriverInfo"]
+                mine = float(info["DriverCarEstLapTime"])
+                others = [float(d["CarClassEstLapTime"]) for d in info["Drivers"]
+                          if not d.get("CarIsPaceCar") and not d.get("IsSpectator") and d.get("CarClassEstLapTime")]
+                if mine > 0 and others:
+                    faster = min(1.0, max(0.6, min(others) / mine))
+            except Exception:
+                pass
+            return seconds, laps, faster
+    except Exception:
+        pass
+    return None
+
+
+class PitWatch:
+    """Which cars have been on pit road in this race (looked at once a second)."""
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.stopped = set()
+        self.leader = None
+
+    def update(self, ir):
+        try:
+            state = read(ir, "SessionState", 0)
+            on_road, positions = ir["CarIdxOnPitRoad"], ir["CarIdxPosition"]
+            self.leader = None
+            for index, position in enumerate(positions or []):
+                if position == 1:
+                    self.leader = index
+                if state == 4 and on_road and on_road[index] and position and position > 0:
+                    self.stopped.add(index)
+        except Exception:
+            self.leader = None
+
+    def leader_to_stop(self):
+        """True when the overall leader has not stopped yet (False when unknown)."""
+        return self.leader is not None and self.leader not in self.stopped

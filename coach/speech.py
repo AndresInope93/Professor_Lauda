@@ -33,7 +33,11 @@ def likely_lines(reference, apexes=None):
     corners = [s["name"] for s in (reference or {}).get("segments", []) if s.get("kind") == "corner"]
     out = [apexes.text(w) for w in apexes.limits] if apexes is not None else []
     out += ["No focus. Every corner within a tenth", "Session best. Next lap at 95 percent",
-            "Personal best. Next lap at 95 percent", "Reference: session best. No lap yet."]
+            "Personal best. Next lap at 95 percent", "Reference: session best. No lap yet.",
+            "No stop needed. Tyres good. Push", "Tyres good. Push", "Three laps left. Tyres good. Push",
+            "Rear tyres sliding. Easier on the exits", "Tyres going off. Brake earlier, easy on the exits",
+            "Front left working hard. Slower in, less steering", "Front right working hard. Slower in, less steering",
+            "Rear left working hard. Easier on the exits", "Rear right working hard. Easier on the exits"]
     for w in corners:
         out += [f"{w} exit. Wait for the wheel", f"{w}. Brake a touch earlier",
                 f"{w}, running wide on the throttle. Less entry speed"]

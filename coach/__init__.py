@@ -1,5 +1,5 @@
 """
-iRacing Coach - revision 5.3
+iRacing Coach - revision 6.0
 ============================
 
 What it does
@@ -53,6 +53,29 @@ Feedback levels
   4 lap focus, plus corner cues for losses of 0.1 s or more
   5 lap focus, plus corner cues for losses and gains of 0.1 s or more
 Volume, level and the reference choice are remembered in settings.json.
+
+Rev 6.0 (race strategy, session report, new overlay panels)
+  Fuel
+  - Exact to your margin: 0.2 lap ("fuel_margin_laps", also in the launcher). The amount is given in
+    tenths of a litre. The laps to go count the time lost in the stops, yours and the leader's.
+  - Races without a stop: "No stop needed" once, then nothing more about fuel unless it gets short.
+  - Races with a stop: "One stop. Add 26.3 litres. Pit between lap 7 and 13", "Pit window open", "Pit
+    this lap". Too close to call between two lap counts: the longer race is fuelled, and it says so.
+  - The pit menu is compared with what the race needs, too little or too much.
+  - Fuel key in practice or qualifying: laps, stops and start fuel for the race.
+  - Remembered per car and track: cars\\<car>_<track>_fuel.json.
+  Tyres
+  - A new set starts at 100%: the tyre distance counter shows it. Before, race starts and resets went on
+    from the old set's wear.
+  - The wear curve is really fitted now, with a factor per tyre at each track, on more wear reads. All
+    telemetry files are read again once, at the first Start.
+  - A read in the pits corrects the wear per lap straight away.
+  - In a race, one line every 5 laps: "Tyres good. Push", or what to do easier.
+  Report and overlay
+  - Report on top of the summary: progress against earlier runs, corners faster and slower, and one fix
+    with what leads to it. History in cars\\<car>_<track>_history.json.
+  - Race panel: lap, laps to go, push or ease, fuel or stop plan ("race_panel": false turns it off).
+  - Lap card after each lap: a bar per corner ("lap_card": false turns it off; in races from level 2).
 
 Rev 5.3 (clean laps, and the apex speed before the corner)
   - A lap with wheels off for 0.3 s or more, or any incident, is no longer a

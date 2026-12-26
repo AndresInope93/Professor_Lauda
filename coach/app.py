@@ -3,7 +3,8 @@ from .base import *  # noqa: F401,F403
 from .events import EVENTS
 from .speech import SpeechArbiter, likely_lines
 from .blackbox import Blackbox
-from .config import apply_level, car_profile, check_settings, load_json, save_json, write_car_file
+from .config import (apply_level, car_profile, check_settings, load_json, save_driver_settings, save_json,
+                     write_car_file)
 from .corners import CornerTimer, LapRecorder
 from .detectors import BrakeMonitor, SlideWatch, TrafficWatch
 from .fuel import FuelMonitor
@@ -11,9 +12,12 @@ from .keys import Keys
 from .apex import ApexCoach, ApexWatch, passes_from_ibt
 from .locks import crossed, lock_report, lock_warnings, warn_points
 from .overlay import Overlay
+from .report import SessionReport
+from .strategy import RaceStrategy, tyre_advice
 from .reference import LiveReference, adopt_g61, load_reference
 from .run import Run
-from .telemetry import describe_session, leader_now, read, session_kind, tank_litres, set_absent
+from .telemetry import (PitWatch, describe_session, leader_now, race_length, read, session_kind, set_absent,
+                        tank_litres)
 from .textfmt import display_lap_time, spoken_delta, spoken_lap_time, spoken_reference_time
 from .tyres import StintLog, TyreMonitor
 from .voice import make_voice
@@ -67,6 +71,12 @@ def main():
     if settings.get("reference") == "session":
         settings["reference"] = "best"           # session best needs a lap first: start on the file
         print("Reference: starting on your lap on file (K for the others)")
+    if not settings.get("margin_rev6"):          # rev 6.0: Andres's margin is 0.2 lap; the old default was 1.0
+        settings["margin_rev6"] = True
+        if settings.get("fuel_margin_laps") == 1.0:
+            settings["fuel_margin_laps"] = FUEL_MARGIN_LAPS
+            print(f"Fuel margin: {FUEL_MARGIN_LAPS} lap (was 1.0; change it in the launcher, Settings)")
+        save_json(here / "settings.json", settings)
     voice = make_voice(not args.no_voice, args.rate, int(settings["volume"]), settings, here)
     if hasattr(voice, "prepare"):                # the fixed lines, made now so they play at once
         voice.prepare([TRAFFIC_TEXT, SLIDE_TEXT, "Agent ready", "Agent ready. Reference: pro lap", "Agent ready. Reference: best of each corner",
@@ -203,6 +213,30 @@ def main():
             overlay.show(panel or text, quiet=voice.muted and not control, control=control)
 
     stint = StintLog()       # since leaving the pits: for the pit summary panel
+    strategy = RaceStrategy()            # rev 6.0: fuel plan and push/ease advice in a race
+    pit_watch = PitWatch()               # which cars have stopped, once a second
+    report = SessionReport()             # this session against the earlier ones here
+    lap_rows, lap_card = [], None        # corners of the lap in progress; the finished lap's card
+    new_set = False                      # the tyre distance went back to zero
+
+    def finish_report():
+        """Close the report of the session that ends, and keep it for next time."""
+        nonlocal report
+        label = run.session
+        laps = [row for row in run.laps if row[0] == label]
+        if label and laps:
+            try:
+                now = report.run_data(laps, run.not_clean, track_wet, stint.incidents)
+                if now is not None:
+                    now["kind"] = report.kind
+                if now is not None or len(laps) >= 3:
+                    lines = report.lines(now)
+                    run.report.append((label, lines))
+                    EVENTS.emit("report", session=label, lines=lines, run=now)
+                    report.save(now)
+            except Exception as exc:
+                run.notes.append(f"Session report failed: {exc}")
+        report = SessionReport(report.path)
     warn_at = {}             # corner -> lap position of its warning (straight before it)
     warn_armed = {}          # corner -> "exit"/"entry" while it is being warned about
     warn_said = {}           # corner -> lap of the last warning
@@ -234,6 +268,19 @@ def main():
             if kind == "Race" and found is not None and found[0] == "short":
                 amount = re.search(r"[Aa]dd ([\d.]+ \w+)", found[1])
                 data["fuel"] = f"add {amount.group(1)}" if amount else "fill up"
+            elif kind != "Race":
+                planned = start_fuel()
+                if planned is not None:
+                    data["race_fuel"] = planned[1].replace("\n", ", ").lower().removeprefix("race ")
+        except Exception:
+            pass
+        try:                                         # against the last run here (rev 6.0)
+            now = report.run_data([r for r in run.laps if r[0] == run.session], run.not_clean, track_wet, None)
+            before = [r for r in report.history if r.get("kind") == report.kind and bool(r.get("wet")) == track_wet]
+            if now is not None and before:
+                gap = now["usual"] - before[-1]["usual"]
+                data["progress"] = (f"last run: usual lap {gap:+.2f} s, {now['offs']} wide exits",
+                                    "good" if gap <= 0 else "warn")
         except Exception:
             pass
         left = measured_wear()
@@ -243,6 +290,35 @@ def main():
             except Exception:
                 left = None
         data["left"] = left
+        return data
+
+    def racing_now(on_track):
+        return bool(connected and on_track and settings.get("race_panel", True) and not voice.muted
+                    and run.session.startswith("Race"))
+
+    def race_strip():
+        """What the small panel shows during a race."""
+        try:
+            fuel_status()
+            plan = race_plan_now(last_lap)
+            advice = tyre_advice(tyres, wearm, track_wet, fuel.last_to_go)
+            return strategy.strip(last_lap, plan, advice, words,
+                                  finished=(read(ir, "SessionState", 0) or 0) >= SESSION_CHECKERED)
+        except Exception:
+            return None
+
+    def lap_card_data(card, seconds, dirty):
+        """The finished lap for the overlay: time, gap, a bar per corner and the one to work on."""
+        data = dict(lap=card["lap"], time=seconds, dirty=dirty,
+                    corners=[(name, delta) for name, delta, _ in card["corners"]])
+        if card["against"]:
+            data["gap"] = seconds - card["against"][1]
+            data["against"] = f"against {card['against'][0]}, {display_lap_time(card['against'][1])[:-1]}"
+        timed = [(delta, name, short) for name, delta, short in card["corners"] if delta is not None]
+        if timed and max(timed, key=lambda x: x[0])[0] >= FOCUS_MIN_S:
+            delta, name, short = max(timed, key=lambda x: x[0])
+            data["worst"] = name
+            data["fix"] = f"{name}: {short}" if short else f"{name}: +{delta:.2f}"
         return data
 
     def tyre_card():
@@ -301,6 +377,11 @@ def main():
                            int(settings.get("coach_cues_per_lap", 0) or 0))   # rev 5.0: one queue, priorities
     def wrap_up():
         """Write the summary of this run (also when the car or track changes mid-run)."""
+        finish_report()
+        try:
+            fuel.save(run.track)
+        except Exception as exc:
+            run.notes.append(f"Fuel numbers not saved: {exc}")
         if hasattr(voice, "report"):
             run.notes.append(voice.report())
         if getattr(run, "warnings", 0):
@@ -343,7 +424,8 @@ def main():
             except Exception as exc:
                 run.notes.append(f"Reference update failed: {exc}")
         if fuel.rate() is not None:
-            run.notes.append(f"Fuel use: {fuel.rate():.2f} per lap (median of the last green laps)")
+            run.notes.append(f"Fuel use: {fuel.rate():.3f} litres per lap (mean of the last green laps)"
+                             + (f", stop costs {fuel.known['stop_loss']:.0f} s" if fuel.known.get("stop_loss") else ""))
         for stop_lap, age, values in tyres.wear_log:
             run.notes.append(f"Tyre wear read in the pits, lap {stop_lap} ({age} laps on the set): "
                              f"LF {values[0]}%  RF {values[1]}%  LR {values[2]}%  RR {values[3]}% left")
@@ -483,33 +565,73 @@ def main():
               f"{len(corners)} corners: {', '.join(corners)}")
         return new_timer, new_recorder, TyreMonitor(reference, live_length)
 
+    def race_to_go(laps_remain):
+        """Laps to go in a race. When the fuel doesn't reach the finish, the stops still to come (yours,
+        and the leader's when he hasn't stopped) are counted: they take time off the clock (rev 6.0)."""
+        remain, pct = read(ir, "SessionTimeRemain"), read(ir, "LapDistPct", 0.0)
+        leader = leader_now(ir)
+        to_go, fuel.more = fuel.forecast(remain, laps_remain, pct, leader)
+        level, rate = read(ir, "FuelLevel"), fuel.rate()
+        if to_go is None or level is None or rate is None or laps_remain:
+            return to_go
+        short = level / rate - to_go < -1.0
+        if short or strategy.stops:
+            to_go, fuel.more = fuel.forecast(remain, laps_remain, pct, leader,
+                                             my_loss=fuel.stop_loss() if short else 0.0,
+                                             leader_loss=fuel.stop_loss() if pit_watch.leader_to_stop() else 0.0)
+        return to_go
+
+    def race_plan_now(lap):
+        """The fuel plan at this moment of a race, or None."""
+        level, rate = read(ir, "FuelLevel"), fuel.rate()
+        if fuel.last_to_go is None or level is None or rate is None:
+            return None
+        return strategy.plan(lap or 0, level, fuel.last_to_go, fuel.more, rate, fuel.margin, tank_litres(ir))
+
+    def words(litres):
+        return fuel.amount(litres, read(ir, "DisplayUnits", 1) == 1)
+
+    def start_fuel():
+        """(spoken, panel) for the race of this event: start fuel and stops, or None (rev 6.0)."""
+        length = race_length(ir)
+        if length is None:
+            return None
+        seconds, laps, faster = length
+        plan = fuel.race_plan(seconds, laps, tank_litres(ir), faster)
+        if plan is None:
+            return None
+        count = f"{plan['laps']} laps" + (", maybe one more" if plan["more"] else "")
+        if plan["stops"]:
+            text = f"Race: {count}. {'One stop' if plan['stops'] == 1 else str(plan['stops']) + ' stops'}. Start full"
+            return text, f"RACE {plan['laps']}{'+' if plan['more'] else ''} LAPS\nSTART FULL, {plan['stops']} STOP"
+        return (f"Race: {count}, no stop. Start with {words(plan['litres'])}",
+                f"RACE {plan['laps']}{'+' if plan['more'] else ''} LAPS\nSTART {words(plan['litres']).upper()}")
+
     def fuel_status():
         kind, limit = session_kind(ir)
         to_go = None
         finished = kind == "Race" and (read(ir, "SessionState", 0) or 0) >= SESSION_CHECKERED
-        if kind == "Race" and not finished:
+        started = (read(ir, "SessionState", 4) or 0) >= 4       # before the start the clock is another one
+        if not started or kind != "Race":
+            fuel.more = False
+        if kind == "Race" and not finished and started:
             laps_remain = read(ir, "SessionLapsRemainEx") if limit else None
-            to_go = fuel.laps_to_go(read(ir, "SessionTimeRemain"), laps_remain,
-                                    read(ir, "LapDistPct", 0.0), leader_now(ir))
+            to_go = race_to_go(laps_remain)
         fuel.last_to_go = to_go
         return fuel.status(read(ir, "FuelLevel"), to_go, tank_litres(ir),
                            metric=read(ir, "DisplayUnits", 1) == 1, finished=finished), kind
 
-    def pit_fuel_gap():
-        """(set, needed) in litres when the fuel set for the next stop (pit menu or iRacing's
-        auto fuel) is less than what finishes the race with a lap spare, else None."""
+    def pit_menu_wrong():
+        """Litres set for the next stop (pit menu or iRacing's auto fuel) when that is not what the race
+        needs: too little, or more than a litre too much. Else None."""
         need = fuel.need(read(ir, "FuelLevel"), fuel.last_to_go)
         planned = read(ir, "PitSvFuel")
-        if need is None or planned is None or need <= 0.5 or not read(ir, "dpFuelFill", 1):
+        if need is None or planned is None or need <= 0.1 or not read(ir, "dpFuelFill", 1):
             return None
-        if planned + 1.0 >= need:
-            return None
-        return planned, need
-
-    def litres_text(litres):
-        if read(ir, "DisplayUnits", 1) == 1:
-            return f"{math.ceil(litres):.0f} litres"
-        return f"{math.ceil(litres / LITRES_PER_GALLON * 10) / 10:.1f} gallons"
+        tank = tank_litres(ir)
+        if tank:
+            need = min(need, tank - (read(ir, "FuelLevel") or 0.0))
+        return None if -PIT_SET_SHORT_L <= planned - need <= PIT_SET_OVER_L else planned
 
     print(f"iRacing Coach rev {REVISION}")
     print("Waiting for iRacing... (Ctrl+C to stop)")
@@ -614,7 +736,12 @@ def main():
                     if overlay is not None:
                         overlay.card("tyres", data, hold_s=10.0)
                 elif action == "fuel":
-                    found = fuel_status()[0] if connected else None
+                    found, kind = fuel_status() if connected else (None, "")
+                    planned = start_fuel() if connected and kind != "Race" else None
+                    if planned is not None:              # practice and qualifying: fuel for the race start
+                        run.notes.append(f"Race fuel (key), lap {last_lap}: {planned[0]}")
+                        speak(planned[0], control=True, panel=planned[1])
+                        continue
                     if found is None:
                         speak("Fuel: not enough laps yet", control=True, panel="FUEL\nnot enough laps")
                         continue
@@ -637,7 +764,7 @@ def main():
                 else:
                     continue
                 if action not in ("status", "repeat", "mute", "bb_check", "what_went_wrong", "tyres", "fuel"):
-                    save_json(here / "settings.json", settings)
+                    save_driver_settings(here / "settings.json", settings)
 
             if connected and not (ir.is_initialized and ir.is_connected):
                 connected = False
@@ -678,6 +805,8 @@ def main():
                         run = Run(here / "logs")
                         limit_laps, limit_calls, off_counts, wide_counts, wide_calls = {}, {}, {}, {}, {}
                         fuel = FuelMonitor()
+                        strategy.reset()
+                        report, odometer, new_set = SessionReport(), None, False
                         try:
                             fuel.margin = max(0.0, float(settings.get("fuel_margin_laps", FUEL_MARGIN_LAPS)))
                         except (TypeError, ValueError):
@@ -702,6 +831,10 @@ def main():
                         line = "Lock-up reminders this run: " + ", ".join(f"{k} ({w})" for k, w in lock_warn.items())
                         print(line)
                         run.notes.append(line)
+                    if car_key_seen != car_key or fuel.path is None:
+                        fuel.open(here / "cars" / f"{car_key}_{track_key}_fuel.json")
+                    if report.path is None:
+                        report = SessionReport(here / "cars" / f"{car_key}_{track_key}_history.json")
                     car_key_seen = car_key
                     print(f"Connected. Track: {run.track}   Car: {run.car}")
                     try:
@@ -740,9 +873,9 @@ def main():
                                                       f"with wear reads)")
                                 wearm = tyre_model.WearLive(wear_model, track_key, track_wet,
                                                             tyre_model.car_constants(here / "cars", car_key))
-                                known = live_wear_left()
-                                if known:
-                                    wearm.anchor(known)
+                                known, distance = live_wear_left(), read(ir, "LFodometer")
+                                if known and (distance is None or distance >= tyre_model.NEW_SET_M):
+                                    wearm.anchor(known)      # else a new set: the wear shown is the old one's
                                 mae = wear_model.get("mae")
                                 print(f"Tyre wear model: {wear_model.get('stints', 0)} stints"
                                       + (f", about +/-{mae:.1f} % per stint" if mae else "")
@@ -833,14 +966,20 @@ def main():
             race_over = run.session.startswith("Race") and (read(ir, "SessionState", 0) or 0) >= SESSION_CHECKERED
             now_num = read(ir, "SessionNum")
             if now_num is not None and now_num != session_num:
+                if session_num is not None or run.session:
+                    finish_report()
                 label = run.start_session(session_kind(ir)[0], now_num)
+                report.kind = "Race" if label.startswith("Race") else "Practice"
+                strategy.reset()
+                pit_watch.reset()
+                fuel.grid_fuel = fuel.in_stop = fuel.line_time = None
+                lap_rows, lap_card = [], None
                 if session_num is not None:
                     print(f"New session: {label}")
                     # lap numbers start again, and the last session's best is not this one's
                     if recorder is not None:
                         recorder.best = None
                         recorder.interrupt()
-                    fuel.last_call_lap = fuel.last_state = None
                     fuel.restart()
                     var_last, var_calls, wide_calls, wear_call_lap = -99, {}, {}, -99
                     limit_laps, limit_calls = {}, {}
@@ -865,6 +1004,18 @@ def main():
             lap_time = read(ir, "LapLastLapTime", -1.0)
             speed = read(ir, "Speed", 0.0)
 
+            if on_track and run.session.startswith("Race"):
+                if (read(ir, "SessionState", 0) or 0) in (2, 3):
+                    fuel.grid(read(ir, "FuelLevel"))
+                if ticks % 60 == 0:
+                    pit_watch.update(ir)
+            distance_now = read(ir, "LFodometer")
+            if distance_now is not None:
+                if odometer is not None and distance_now < odometer - 50:
+                    new_set = True               # applied below, once the pit read of the old set is used
+                elif odometer is None and distance_now < 100:
+                    new_set = True
+                odometer = distance_now
             if on_track and run.session.startswith("Race") and not grid_said \
                     and (read(ir, "SessionState", 0) or 0) in (2, 3):
                 grid_said = True
@@ -888,6 +1039,18 @@ def main():
 
                 if lap is not None and last_lap is not None and lap > last_lap:
                     pending = (last_lap, time.perf_counter(), prev_lap_time)
+                    lap_card = None
+                    if lap_rows and stint_laps >= 1 and not on_pit_road and run.reference is not None:
+                        mode = mode_name()
+                        against = {"file": ("your lap on file", run.reference),
+                                   "ideal": ("your best corners", ideal_reference),
+                                   "pro": ("the pro lap", pro_reference)}.get(mode)
+                        if against is not None and against[1]:
+                            against = (against[0], against[1]["lap_time"])
+                        elif recorder is not None and recorder.best is not None:
+                            against = ("your session best", recorder.best[0])
+                        lap_card = dict(lap=last_lap, corners=list(lap_rows), against=against)
+                    lap_rows = []
                 if pending is not None:
                     finished_lap, crossed_at, time_before = pending
                     if lap_time > 0 and lap_time != time_before:
@@ -899,6 +1062,13 @@ def main():
                         EVENTS.emit("lap", lap=finished_lap, time=lap_time, session=run.session,
                                     incidents=read(ir, "PlayerCarMyIncidentCount"),
                                     clean=(run.session, finished_lap) not in run.not_clean)
+                        if lap_card is not None and lap_card["lap"] == finished_lap and overlay is not None \
+                                and settings.get("lap_card", True) and not race_over \
+                                and not (run.session.startswith("Race")
+                                         and (settings["level"] < 2 or finished_lap <= max(quiet_through, RACE_QUIET_LAPS))):
+                            overlay.card("lap", lap_card_data(lap_card, lap_time, (run.session, finished_lap)
+                                                              in run.not_clean), hold_s=LAP_CARD_S)
+                        lap_card = None
                         if settings["lap_time"] and stint_laps >= 1:
                             to_say.add(spoken_lap_time(lap_time), "lap")
                         pending = None
@@ -907,6 +1077,10 @@ def main():
                         pending = None
 
                 crossed_line = lap is not None and last_lap is not None and lap > last_lap
+                if crossed_line and run.session.startswith("Race"):
+                    if last_lap <= 0:
+                        fuel.start_line(read(ir, "FuelLevel"))
+                    fuel.crossing(read(ir, "SessionTime", 0.0), on_pit_road)
                 if crossed_line:
                     tyres.line()
                     if wearm is not None and not on_pit_road:
@@ -921,6 +1095,12 @@ def main():
                     drop_wrap = stint_laps == 1
                     fuel.line(read(ir, "FuelLevel"), None, green=stint_laps >= 2)
                 # pit road: the stint summary on the overlay until you leave the pit lane
+                if run.session.startswith("Race") and was_on_track:
+                    if on_pit_road and not was_on_pit_road:
+                        fuel.pit_in()
+                    elif was_on_pit_road and not on_pit_road and last_lap is not None and last_lap >= 1:
+                        fuel.pit_out()
+                        strategy.pitted()
                 if on_pit_road and not was_on_pit_road:
                     pit_entry_wear, pit_card_measured = live_wear_left(), False
                     if stint.laps and overlay is not None:
@@ -939,11 +1119,13 @@ def main():
                     if kind == "Race" and found is not None and found[0] == "short":
                         amount = re.search(r"[Aa]dd ([\d.]+ \w+)", found[1])
                         text = f"Pit. Add {amount.group(1)}" if amount else "Pit. Fill up"
-                        gap = pit_fuel_gap()
-                        if gap is not None:
-                            text += f". Fuel set to {litres_text(gap[0])} now"
+                        menu = pit_menu_wrong()
+                        if menu is not None:
+                            text += f". Pit menu is set to {words(menu)}"
+                        if fuel.more:
+                            text += ". One lap more is included"
                         run.notes.append(f"Fuel at pit entry, lap {lap}: {found[1]}"
-                                         + (f" (pit menu set to {gap[0]:.1f} L)" if gap else ""))
+                                         + (f" (pit menu set to {menu:.1f} L)" if menu is not None else ""))
                         to_say.append((0.0, text))
                 if on_pit_road:
                     # wear only updates in the stall; keep the most worn read (the set you came in on)
@@ -961,30 +1143,22 @@ def main():
                             if stall_wear is not None and min(stall_wear) < 99.5:
                                 pred = wearm.left()
                                 read_left = dict(zip(corners4, stall_wear))
-                                fresher = all(read_left[c] > pred[c] + 0.8 for c in corners4)
+                                fresher = all(read_left[c] > pred[c] + 0.8 for c in corners4) and not new_set \
+                                    and distance_now is None
                                 run.notes.append("Tyre model check, lap " + str(lap) + ": " + "  ".join(
                                     f"{c} model {pred[c]:.1f} / read {read_left[c]:.1f}" for c in corners4)
                                     + ("  (read above the model on every tyre: reset or new tyres, "
                                        "model restarted from the read)" if fresher else ""))
                                 if fresher:
                                     raise StopIteration          # skip the calibration below, anchor next
-                                # feedback: a track the model has not been fitted on gets its surface
-                                # factor from this read straight away (the .ibt refit refines it later)
-                                used_pred = {c: 100 - pred[c] - wearm.used0[c] for c in corners4}
-                                used_read = {c: 100 - read_left[c] - wearm.used0[c] for c in corners4}
-                                ok = [c for c in corners4 if used_pred[c] > 0.2 and used_read[c] > 0.2]
-                                if not wearm.calibrated and len(ok) == 4:
-                                    ratio = statistics.median(used_read[c] / used_pred[c] for c in ok)
-                                    ratio = min(3.0, max(0.33, ratio))
-                                    new = wearm.scale / (wear_model.get("wet", 1.0) if wearm.wet else 1.0) * ratio
-                                    wear_model["track"][wearm.track] = new
-                                    wear_model.setdefault("live_reads", []).append(
-                                        dict(track=wearm.track, lap=lap, factor=new, when=f"{datetime.now():%Y-%m-%d %H:%M}"))
+                                # the read corrects this track's wear per lap straight away (rev 6.0: on
+                                # known tracks too, less); the .ibt refit replaces it after the session
+                                ratios = wearm.learn(read_left)
+                                if ratios is not None:
                                     (here / "cars" / f"{car_key}_tyre_model.json").write_text(
                                         json.dumps(wear_model, indent=1), encoding="utf-8")
-                                    wearm.set_wet(wearm.wet)
-                                    run.notes.append(f"Tyre model: {wearm.track} surface factor set to {new:.2f} "
-                                                     f"from this read (was not calibrated)")
+                                    run.notes.append("Tyre model: wear corrected from this read, read/model "
+                                                     + "  ".join(f"{c} x{v:.2f}" for c, v in ratios.items()))
                             now_left = live_wear_left()
                             if now_left:
                                 wearm.anchor(now_left)         # count from what iRacing reports now
@@ -995,11 +1169,14 @@ def main():
                         except Exception as exc:
                             run.notes.append(f"Tyre model check failed: {exc}")
                     stall_wear = None
-                    now_odo = read(ir, "LFodometer")
-                    if now_odo is None or odometer is None or now_odo < odometer - 100:
+                    if distance_now is None:             # no tyre distance: a stop counts as a new set
                         tyres.new_set()
-                        print("    tyres: new set (or unknown), stint baseline restarts")
-                    odometer = now_odo
+                if new_set and not on_pit_road and speed > 5:       # moving: the read of the old set is used by now
+                    new_set = False
+                    tyres.new_set()
+                    if wearm is not None:
+                        wearm.new_set()
+                    print("    tyres: new set, wear counts from 100 percent")
                 was_on_pit_road = on_pit_road
                 out_lap = stint_laps < 1                     # no feedback until the line is crossed
 
@@ -1023,6 +1200,8 @@ def main():
                         if where:
                             limit_laps.setdefault(where, []).append((short_off[2], part))
                             stint.off(where, part)
+                            if part == "exit":
+                                report.off(short_off[2], where)
                             EVENTS.emit("track_limits", lap=short_off[2], corner=where, part=part,
                                         seconds=time.perf_counter() - short_off[0])
                             print(f"    track limits: {where} {part}, "
@@ -1087,6 +1266,7 @@ def main():
                         if passed is not None:
                             where, on_lap, apex, off, seconds = passed
                             outcome = apexes.add(where, apex, off, seconds)
+                            report.passed(on_lap, where, apex, off)
                             EVENTS.emit("apex", lap=on_lap, corner=where, kph=apex, off=off, seconds=seconds,
                                         after_call=outcome)
                             if outcome == "good" and where not in apex_praised:
@@ -1167,8 +1347,6 @@ def main():
                     wearm.tick(speed, read(ir, "LatAccel", 0.0), read(ir, "LongAccel", 0.0), read(ir, "Brake", 0.0),
                                read(ir, "dcBrakeBias", 50.0),
                                {c: read(ir, f"{c}shockDefl") for c in ("LF", "RF", "LR", "RR")})
-                if not on_pit_road:
-                    odometer = read(ir, "LFodometer", odometer)
                 if trouble:
                     wear_dirty = True
                     tyres.spoil()
@@ -1226,12 +1404,16 @@ def main():
                                 corner_off = name[6:] if name.startswith("After ") else name
                                 off_counts[corner_off] = off_counts.get(corner_off, 0) + 1
                                 run.add_off(lap, name, seconds, spoiled)
+                                if not name.startswith("After "):
+                                    lap_rows.append((name, None, None))
                                 print(f"    {name:<22}{seconds:>8.3f}  not timed: {spoiled}")
                                 continue
                             run.add_corner(lap, name, seconds, delta, entry, exit_, cause, measured)
+                            report.add(lap, name, seconds, delta, measured)
                             if not name.startswith("After "):          # corners only, not straights
                                 lap_losses.append((delta, name, (measured or {}).get("_short")))
                                 stint.corner(name, delta, (measured or {}).get("_short"))
+                                lap_rows.append((name, delta, (measured or {}).get("_short")))
                             split = "" if entry is None else f"   entry {entry:+.3f}  exit {exit_:+.3f}"
                             print(f"    {name:<22}{seconds:>8.3f}  {delta:+.3f}{split}"
                                   f"{'   ' + cause if cause else ''}")
@@ -1456,8 +1638,22 @@ def main():
                 # end of the lap: tyre and fuel calls (tyres at the lap-focus levels; fuel in races)
                 start_quiet = run.session.startswith("Race") and lap is not None \
                     and lap <= max(quiet_through, RACE_QUIET_LAPS)
-                if crossed_line and not on_pit_road and stint_laps >= 1:
-                    if LEVELS[settings["level"]][3] and not race_over and not start_quiet:
+                racing = run.session.startswith("Race")
+                if crossed_line and not on_pit_road and stint_laps >= 1 and racing:
+                    # rev 6.0: one place decides what is said about fuel and tyres in a race, on every level
+                    fuel_status()                    # refreshes the laps to go
+                    if lap is not None and lap > RACE_QUIET_LAPS and not race_over:
+                        plan = race_plan_now(lap)
+                        advice = tyre_advice(tyres, wearm, track_wet, fuel.last_to_go)
+                        if plan is not None:
+                            EVENTS.emit("fuel_plan", lap=lap, litres=read(ir, "FuelLevel"), rate=fuel.rate(), **plan)
+                        for text, kind in strategy.at_line(lap, plan, advice, words, pit_menu_wrong()):
+                            print(f"    [strategy] {text}")
+                            run.notes.append(f"Strategy, lap {lap}: {text}")
+                            run.add_cue(lap, text)
+                            to_say.add(text, kind)
+                elif crossed_line and not on_pit_road and stint_laps >= 1:
+                    if LEVELS[settings["level"]][3] and not start_quiet:
                         called = tyres.call()
                         if called is not None:
                             state, text, panel, line = called
@@ -1475,22 +1671,6 @@ def main():
                                 print(f"    [tyres] {text}")
                                 run.notes.append(f"Tyres, lap {lap}: {text}")
                                 to_say.append((0.0, text))
-                    found, kind = fuel_status()
-                    if kind == "Race" and lap is not None and lap <= RACE_QUIET_LAPS:
-                        found = None                 # first fuel call at the end of lap 3
-                    if kind == "Race" and found is not None and found[0] not in ("info", "done"):
-                        state, text, panel = found
-                        due = (fuel.last_call_lap is None or lap - fuel.last_call_lap >= FUEL_CALL_LAPS
-                               or (state != fuel.last_state and state in ("short", "tight")))
-                        if due:
-                            fuel.last_call_lap, fuel.last_state = lap, state
-                            gap = pit_fuel_gap() if state == "short" else None
-                            if gap is not None:
-                                text += (f". Pit fuel set to {litres_text(gap[0])}. "
-                                         f"Set {litres_text(gap[1])} for a lap spare")
-                            print(f"    [fuel] {text}")
-                            run.notes.append(f"Fuel, lap {lap}: {text}")
-                            to_say.append((0.0, text))
 
                 monitor.wet = bool(read(ir, "WeatherDeclaredWet", False))
                 tyres.wet = track_wet
@@ -1562,6 +1742,8 @@ def main():
             if overlay is not None and ticks % 4 == 0:      # 15 times a second is plenty
                 overlay.status(connected, on_track, voice.muted, settings["level"], voice.volume,
                                reference_text())
+                if ticks % 60 == 0 or not racing_now(on_track):
+                    overlay.strip(race_strip() if racing_now(on_track) else None)
                 overlay.tick(voice.speaking())
 
             if time.perf_counter() - t0 < 0.002:   # safety: never spin the CPU

@@ -36,7 +36,7 @@ try:
 except Exception:                          # file missing: the coach runs without it
     tyre_model = None
 
-REVISION = "5.3"
+REVISION = "6.0"
 
 LAPTIME_WAIT_S = 3.0     # how long to wait for iRacing to post the lap time
 
@@ -128,7 +128,7 @@ FOCUS_MIN_S = 0.1        # a lap whose worst corner lost less than this gets no 
 DEFAULT_OVERLAY = {"panel": [4118, 1129, 187, 87]}
 
 DEFAULT_SETTINGS = {"volume": 100, "level": 2, "lap_time": False, "cue_advance_s": 0.2,
-                    "reference": "best", "fuel_margin_laps": 1.0,
+                    "reference": "best", "fuel_margin_laps": 0.2,
                     "overlay": DEFAULT_OVERLAY}
 
 DEFAULT_KEYS = {"3": "volume_up", "1": "volume_down", "2": "mute",
@@ -191,7 +191,14 @@ LOCK_WARN_STINT_LAPS = 3     # warned on the first flying laps of each run
 
 WHEEL_NAMES = {"LF": "left front", "RF": "right front", "LR": "left rear", "RR": "right rear"}
 
-FUEL_MARGIN_LAPS = 1.0   # fuel to add covers the laps to go plus this spare
+FUEL_MARGIN_LAPS = 0.2   # fuel to add covers the laps to go plus this spare (Andres, rev 6.0)
+FUEL_DOUBT_S = 2.0       # the lap count is too close to call when this many seconds...
+FUEL_DOUBT_LAP_S = 0.3   # ...plus this much per lap still to go would change it
+STOP_LOSS_S = 28.0       # time a pit stop costs against a green lap, until your own is measured
+FORMATION_LAPS = 0.6     # fuel used before the start line, in laps, until measured (Monza 0.57, Cadwell 0.61)
+PIT_SET_SHORT_L = 0.15   # the pit menu this much under the amount needed is worth saying...
+PIT_SET_OVER_L = 1.0     # ...and this much over it
+PLAN_CHANGE = 0.05       # fuel plan said again when the amount moved more than 5 percent plus a litre
 
 FUEL_CALL_LAPS = 5       # in a race, repeat the fuel call this often
 
@@ -278,6 +285,9 @@ HEARTBEAT = [time.time(), False]    # last loop tick, and whether a freeze shoul
 FREEZE_S = 15.0
 
 HERE = Path(__file__).resolve().parent.parent      # D:\iRacingCoach (the package sits inside)
+LAP_CARD_S = 7.0            # the lap card stays this long after the line
+LAP_CARD_MIN_S = 3.0        # ... and at least this long before a cue may replace it
+LAP_CARD_FULL_S = 0.5       # a corner this much off fills the bar
 SPEECH_STALE_S = 8.0        # a coach or lap line not said within this long is dropped
 SPEECH_STALE_LAP_S = 15.0   # a lap time waits up to this long
 SPEECH_STALE_INFO_S = 30.0  # other lines wait up to this long
@@ -287,11 +297,11 @@ REPLAY = []                 # the .ibt files being replayed (empty when live)
 SETTINGS_CHECKS = {         # key: (type, low, high) - a bad value falls back to the default
     "volume": (int, 0, 100), "level": (int, 1, 5), "cue_advance_s": (float, 0.0, 1.5),
     "fuel_margin_laps": (float, 0.0, 5.0), "coach_cues_per_lap": (int, 0, 20),
-    "lap_time": (bool, None, None),
+    "lap_time": (bool, None, None), "race_panel": (bool, None, None), "lap_card": (bool, None, None),
     "apex_calls": (bool, None, None), "low_priority": (bool, None, None),
     "traffic_warnings": (bool, None, None), "slide_calls": (bool, None, None),
 }
 CAR_PROFILES.setdefault("bmwm2g87", {"name": "BMW M2 Racing", "class": "GT4", "abs": True, "tc": True,
                                      "brake_bias": None})   # bias is set in the garage
 
-__all__ = ['APEX_KEEP', 'APEX_MIN_OFFS', 'APEX_MIN_CLEAN', 'APEX_MIN_SCORE', 'APEX_MIN_SHARE', 'APEX_SEED_FILES', 'APEX_GOOD_KPH', 'TRAFFIC_LEVELS', 'REPLAY', 'SPEECH_STALE_S', 'SPEECH_STALE_LAP_S', 'SPEECH_STALE_INFO_S', 'SPEECH_REPEAT_S', 'SPEECH_BRAKE', 'SETTINGS_CHECKS', 'AUTO_REF_ANY_LAPS', 'AUTO_REF_LAPS', 'BB_BALANCE_FRONT', 'BB_BALANCE_REAR', 'BB_COUNTERSTEER_S', 'BB_LOCK_S', 'BB_MIN_ZONES', 'BB_SHARE', 'CAR', 'CAR_PROFILES', 'CAUSE_APEX_KPH', 'CAUSE_BRAKE_M', 'CAUSE_BRAKE_MAX_M', 'CAUSE_COAST_S', 'CAUSE_RELEASE_KPH', 'CAUSE_THROTTLE_M', 'CLUSTER_S', 'DAMP_WETNESS', 'DEFAULT_KEYS', 'DEFAULT_OVERLAY', 'DEFAULT_SETTINGS', 'DIP_DROP', 'DIP_MATCH_M', 'DRY_LINES', 'FIRST_HIT_DROP', 'FIRST_HIT_S', 'FOCUS_MIN_S', 'FREEZE_S', 'FUEL_CALL_LAPS', 'FUEL_MARGIN_LAPS', 'HEARTBEAT', 'HERE', 'INCIDENT_EXPLAIN_S', 'LAPTIME_WAIT_S', 'LEVELS', 'LEVEL_NAMES', 'LIMIT_CALL_LAPS', 'LIMIT_COUNT', 'LIMIT_LAPS', 'LITRES_PER_GALLON', 'LOCK_DECEL_DROP', 'LOCK_HOLD_S', 'LOCK_MIN_SAMPLES', 'LOCK_SLIP', 'LOCK_WARN_LAPS', 'LOCK_WARN_SHARE', 'LOCK_WARN_STINT_LAPS', 'MAX_SPOKEN_DELTA', 'MAX_STEP_PCT', 'MIN_SPEED_FOR_FPS', 'OFF_MIN_S', 'OFF_TRACK_S', 'ONE_PRESS_ACTIONS', 'PUSH_SLIDE_S_PER_KM', 'Path', 'RACE_QUIET_LAPS', 'RECOVERY_MATCH_M', 'REF_STEER_MAX', 'REF_UPGRADE_S', 'RELEASE_LEVEL', 'RESET_LAPS', 'REVISION', 'SESSION_CHECKERED', 'SHORT_OFF_S', 'SLIDE_BRAKE', 'SLIDE_CALL_GAP_S', 'SLIDE_MIN_S', 'SLIDE_TEXT', 'SLIDE_YAW', 'SPIN_YAW', 'SPLIT_ROOM_S', 'STRAIGHT_LIFT_S', 'TRAFFIC_CLOSING_MS', 'TRAFFIC_GAP_S', 'TRAFFIC_LOOK_S', 'TRAFFIC_MIN_GAP_S', 'TRAFFIC_NEAR_M', 'TRAFFIC_TEXT', 'TYRE_BASE_LAPS', 'TYRE_CALL_LAPS', 'TYRE_GOING_OFF_KPH', 'TYRE_MIN_AGE', 'VAR_CALL_LAPS', 'VAR_CORNER_LAPS', 'VAR_LAPS', 'VAR_STD', 'VOICE_DIR', 'WARN_COUNT', 'WEAR_COLOURS', 'WEAR_FILLS', 'WEAR_HARD_RATIO', 'WEAR_SCALE', 'WET_REF_LAPS', 'WHEEL_NAMES', 'WHERE_BEFORE_M', 'WHERE_EXIT_M', 'WIDE_CALL_LAPS', 'WIDE_GAIN', 'WIDE_LAPS', 'WIDE_LOCK', 'WIDE_MIN_RAD', 'WIDE_RISK', 'WIDE_THROTTLE', 'WWW_BUFFER_S', 'WWW_HZ', 'argparse', 'csv', 'ctypes', 'datetime', 'deque', 'hashlib', 'json', 'math', 'os', 're', 'statistics', 'sys', 'threading', 'time', 'tyre_model']
+__all__ = ['LAP_CARD_S', 'LAP_CARD_MIN_S', 'LAP_CARD_FULL_S', 'FUEL_DOUBT_S', 'FUEL_DOUBT_LAP_S', 'STOP_LOSS_S', 'FORMATION_LAPS', 'PIT_SET_SHORT_L', 'PIT_SET_OVER_L', 'PLAN_CHANGE', 'APEX_KEEP', 'APEX_MIN_OFFS', 'APEX_MIN_CLEAN', 'APEX_MIN_SCORE', 'APEX_MIN_SHARE', 'APEX_SEED_FILES', 'APEX_GOOD_KPH', 'TRAFFIC_LEVELS', 'REPLAY', 'SPEECH_STALE_S', 'SPEECH_STALE_LAP_S', 'SPEECH_STALE_INFO_S', 'SPEECH_REPEAT_S', 'SPEECH_BRAKE', 'SETTINGS_CHECKS', 'AUTO_REF_ANY_LAPS', 'AUTO_REF_LAPS', 'BB_BALANCE_FRONT', 'BB_BALANCE_REAR', 'BB_COUNTERSTEER_S', 'BB_LOCK_S', 'BB_MIN_ZONES', 'BB_SHARE', 'CAR', 'CAR_PROFILES', 'CAUSE_APEX_KPH', 'CAUSE_BRAKE_M', 'CAUSE_BRAKE_MAX_M', 'CAUSE_COAST_S', 'CAUSE_RELEASE_KPH', 'CAUSE_THROTTLE_M', 'CLUSTER_S', 'DAMP_WETNESS', 'DEFAULT_KEYS', 'DEFAULT_OVERLAY', 'DEFAULT_SETTINGS', 'DIP_DROP', 'DIP_MATCH_M', 'DRY_LINES', 'FIRST_HIT_DROP', 'FIRST_HIT_S', 'FOCUS_MIN_S', 'FREEZE_S', 'FUEL_CALL_LAPS', 'FUEL_MARGIN_LAPS', 'HEARTBEAT', 'HERE', 'INCIDENT_EXPLAIN_S', 'LAPTIME_WAIT_S', 'LEVELS', 'LEVEL_NAMES', 'LIMIT_CALL_LAPS', 'LIMIT_COUNT', 'LIMIT_LAPS', 'LITRES_PER_GALLON', 'LOCK_DECEL_DROP', 'LOCK_HOLD_S', 'LOCK_MIN_SAMPLES', 'LOCK_SLIP', 'LOCK_WARN_LAPS', 'LOCK_WARN_SHARE', 'LOCK_WARN_STINT_LAPS', 'MAX_SPOKEN_DELTA', 'MAX_STEP_PCT', 'MIN_SPEED_FOR_FPS', 'OFF_MIN_S', 'OFF_TRACK_S', 'ONE_PRESS_ACTIONS', 'PUSH_SLIDE_S_PER_KM', 'Path', 'RACE_QUIET_LAPS', 'RECOVERY_MATCH_M', 'REF_STEER_MAX', 'REF_UPGRADE_S', 'RELEASE_LEVEL', 'RESET_LAPS', 'REVISION', 'SESSION_CHECKERED', 'SHORT_OFF_S', 'SLIDE_BRAKE', 'SLIDE_CALL_GAP_S', 'SLIDE_MIN_S', 'SLIDE_TEXT', 'SLIDE_YAW', 'SPIN_YAW', 'SPLIT_ROOM_S', 'STRAIGHT_LIFT_S', 'TRAFFIC_CLOSING_MS', 'TRAFFIC_GAP_S', 'TRAFFIC_LOOK_S', 'TRAFFIC_MIN_GAP_S', 'TRAFFIC_NEAR_M', 'TRAFFIC_TEXT', 'TYRE_BASE_LAPS', 'TYRE_CALL_LAPS', 'TYRE_GOING_OFF_KPH', 'TYRE_MIN_AGE', 'VAR_CALL_LAPS', 'VAR_CORNER_LAPS', 'VAR_LAPS', 'VAR_STD', 'VOICE_DIR', 'WARN_COUNT', 'WEAR_COLOURS', 'WEAR_FILLS', 'WEAR_HARD_RATIO', 'WEAR_SCALE', 'WET_REF_LAPS', 'WHEEL_NAMES', 'WHERE_BEFORE_M', 'WHERE_EXIT_M', 'WIDE_CALL_LAPS', 'WIDE_GAIN', 'WIDE_LAPS', 'WIDE_LOCK', 'WIDE_MIN_RAD', 'WIDE_RISK', 'WIDE_THROTTLE', 'WWW_BUFFER_S', 'WWW_HZ', 'argparse', 'csv', 'ctypes', 'datetime', 'deque', 'hashlib', 'json', 'math', 'os', 're', 'statistics', 'sys', 'threading', 'time', 'tyre_model']
